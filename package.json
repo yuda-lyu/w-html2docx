@@ -1,9 +1,9 @@
 {
   "name": "w-html2docx",
-  "version": "1.0.80",
+  "version": "1.0.81",
   "main": "dist/w-html2docx.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.83"
+    "wsemi": "^1.9.84"
   },
   "devDependencies": {
     "fflate": "^0.8.3",
