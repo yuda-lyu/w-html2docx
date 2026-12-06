@@ -117,6 +117,15 @@ error: com_error: (-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '
 2. **解析不到之圖片改為轉檔失敗**：改前此類圖片悄悄存為24×24之破圖連結且轉檔成功；改後`WHtml2docx()`reject並列出來源，不產生輸出檔。html若含正斜線絕對路徑、百分比編碼之路徑或網址，須改用上表可解析之寫法(或`data:`網址)。
 3. **轉檔器`htmlToDocx.exe`更新**：以上行為由轉檔器實作；建置輸出改至`bin/htmlToDocx.exe`(`srcPython/build.bat`)，`src/htmlToDocx.exe`為舊版相容保留檔，不再更新。
 
+本次調整(`1.0.93`之後的版本)：入口檢測。以下皆於轉檔前(建資料夾、取轉檔器、起轉檔器之前)以固定說明字串reject，訊息只含參數名與規則、**不含傳入之值**；合法輸入之轉檔結果不變。
+
+1. **輸出路徑`fpOutDocx`須為可寫入之檔案路徑形式**：須為非空白字串、不以分隔字元結尾、最末段為合法之Windows檔名(不為`.`、`..`，不含`<>:"|?*`，尾端非點或空白，非`CON`、`NUL`等保留裝置名，不為`x.docx::$DATA`之資料流寫法)、非`\\.\`裝置命名空間或磁碟區GUID等寫法，且已存在時不得為資料夾。改前完全不檢：`undefined`以`TypeError`物件reject(非字串)，`''`被解析為目前工作目錄。reject之字串例：`invalid fpOutDocx: must be a non-empty string`、`invalid fpOutDocx: must be a file path`。
+2. **輸出不得毀輸入**：`fpOutDocx`不得為輸入`fpInHtml`或模板(`opt.fpInTemp`，未給時為套件內建模板)之同一檔，違者reject `invalid fpOutDocx: must not be the same file as fpInHtml`(模板則為`fpInTemp`)。先比路徑字串(大小寫、分隔字元與`\\?\`寫法視為同一檔)，`fpOutDocx`已存在者再比檔案身分(跟隨連結之磁碟區序號與檔案索引)：UNC管理分享(`\\localhost\C$\...`)、8.3短名、經junction或符號連結到達者、硬連結皆拒；`fpOutDocx`不存在或檔案系統不提供檔案索引時只有路徑字串可判。實測改前(Word 16)：`fpOutDocx`與`fpInHtml`同一路徑、8.3短名、硬連結時Word自行拒絕另存而不毀html，經UNC管理分享時回`ok`而輸出檔實為未變之原html(假成功)，與模板同一檔時模板被覆寫(此例改為拒收，**以輸出覆寫模板不再可行**，須另給輸出路徑)。檢測發生於轉檔之前：檢測通過後、轉檔器另存前，若他行程才把`fpOutDocx`換成指向輸入之連結，不在檢測範圍(檢測當下之狀態才算)。
+3. **`opt.imgRatioWidthMax`、`opt.imgRatioHeightMax`須大於0且至多1**(數字或數字字串)：改前`5`、`1.5`、`'0x10'`(當16)原樣交轉檔器，`Infinity`夾成最大浮點數；改後超出範圍或非數字取預設`1`。
+4. **`opt.imgHeightReserveLines`、`opt.saveRetryCount`須為非負安全整數，`opt.saveRetryInterval`須為非負有限數**(數字或十進位數字字串)：改前`'0x10'`、`'0b11'`被當成16、3，`2**53`以上之值被接受；改後視為未給(`imgHeightReserveLines`不啟用，其餘由轉檔器採其預設)。
+5. **`opt.fontFamilies`須為非空字串，或元素皆為非空字串之非空陣列**：改前`[123]`、`['A', 123]`、`['A', '']`原樣交轉檔器；改後任一元素非字串或為空字串者整個取預設`['標楷體', 'Times New Roman']`。
+6. **`opt`須為一般物件，只讀其自有屬性**：陣列、函式、類別實例、帶繼承鍵者(如`Object.create({ imgRatioWidthMax: 0.5 })`)視為各鍵皆未給；屬性之存取器拋錯視為未給(改前以拋出之錯誤物件reject)。
+
 ## 外部執行檔
 
 本套件轉檔時需要下列外部執行檔，不含於npm包：

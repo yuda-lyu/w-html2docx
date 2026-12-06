@@ -1121,17 +1121,44 @@ describe('WHtml2docx Word instance isolation', function() {
         await assertNoVisible(iw)
     })
 
-    it('⑤輸出路徑即模板(以輸出覆寫模板)時照常轉檔: 模板改為唯讀開啟之例外, 與改前相同', async function() {
+    it('⑤輸出路徑即模板(fpOutDocx與opt.fpInTemp為同一檔)時入口拒收: 輸出不得毀輸入(改前轉檔器以可寫開啟模板而覆寫之, 2026-12起改為拒收), reject固定說明字串, 模板未被更動, 不啟動Word', async function() {
         this.timeout(180000)
         let iw = watch.lines.length
 
-        //規格(不得改變轉檔之輸出與對外API): 改前模板以可寫開啟, fpOut與fpInTemp同檔時覆寫成功; 唯讀開啟則Word拒絕另存回原路徑(實測)
+        //規格(R-INPUT-02): fpOutDocx不得為fpInHtml或模板之同一檔; 入口先於轉檔器, 故不起Word(轉檔器之模板可寫開啟例外R-WORD-04仍在轉檔器內, 不再經由本函數觸發)
         let fpT = path.join(fdTmp, 'same-path.docx')
         fs.copyFileSync(path.resolve('./src/tmp.docx'), fpT)
+        let bytesT = fs.readFileSync(fpT)
         let fpHtml = genPage('same-path', '<h1>Word instance same-path</h1><p>text</p>')
-        let r = await WHtml2docx(fpHtml, fpT, { fpInTemp: fpT })
-        assert.strict.deepEqual('ok', r)
-        assert.strict.deepEqual(true, getDocumentXml(fpT).includes('Word instance same-path'))
+        let err = null
+        await WHtml2docx(fpHtml, fpT, { fpInTemp: fpT })
+            .catch((e) => {
+                err = e
+            })
+        assert.strict.deepEqual('invalid fpOutDocx: must not be the same file as fpInTemp', err)
+        assert.strict.deepEqual(true, bytesT.equals(fs.readFileSync(fpT)))
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑤b轉檔器端之例外(直接起動轉檔器, 略過WHtml2docx之入口): 輸出路徑即模板時模板以可寫開啟, 照常轉檔並覆寫(R-WORD-04, 轉檔器行為不變)', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+
+        //規格(R-WORD-04, 不得改變轉檔器): fpOut與fpInTemp同檔時模板以可寫開啟, 另存成功; 唯讀開啟則Word拒絕另存回原路徑(實測)
+        let fpT = path.join(fdTmp, 'same-path-conv.docx')
+        fs.copyFileSync(path.resolve('./src/tmp.docx'), fpT)
+        let fpHtml = genPage('same-path-conv', '<h1>Word instance same-path-conv</h1><p>text</p>')
+        let prog = (await WHtml2docx.ensureBins())['htmlToDocx.exe']
+        let c = startConverter(prog, { ...baseInp(fpHtml, fpT), fpInTemp: fpT })
+        try {
+            await c.done
+        }
+        finally {
+            c.kill()
+        }
+        assert.strict.deepEqual([0, 'success'], [c.code, c.stdout.trim()], `${c.stdout} ${c.stderr}`)
+        assert.strict.deepEqual(true, getDocumentXml(fpT).includes('Word instance same-path-conv'))
         assert.strict.deepEqual([], await waitWordGone(newPids()))
         await assertNoVisible(iw)
     })

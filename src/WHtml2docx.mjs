@@ -3,18 +3,15 @@ import path from 'path'
 import process from 'process'
 import get from 'lodash-es/get.js'
 import isestr from 'wsemi/src/isestr.mjs'
-import isearr from 'wsemi/src/isearr.mjs'
 import ispnum from 'wsemi/src/ispnum.mjs'
-import isp0int from 'wsemi/src/isp0int.mjs'
-import isp0num from 'wsemi/src/isp0num.mjs'
-import cdbl from 'wsemi/src/cdbl.mjs'
-import cint from 'wsemi/src/cint.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import str2b64 from 'wsemi/src/str2b64.mjs'
 import execProcess from 'wsemi/src/execProcess.mjs'
 import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import fsIsFolder from 'wsemi/src/fsIsFolder.mjs'
 import fsCreateFolder from 'wsemi/src/fsCreateFolder.mjs'
 import ensureBins from './ensureBins.mjs'
+import { chkOutFp, chkOutTarget } from './chkInput.mjs'
 
 
 let fdSrv = path.resolve()
@@ -35,13 +32,15 @@ function isWindows() {
  * 轉檔器內部失敗(Word未安裝、模板無法開啟、另存失敗等)一律reject並帶轉檔器回報之原因；resolve前另確認輸出檔已產生且非空。輸出資料夾不存在時自動建立
  * html內圖片皆內嵌於輸出docx，使docx不依賴原圖：data URI照舊，本機路徑與網址之圖片由Word取回後斷開連結內嵌；解析不到者(圖檔不存在、Word無法解析之路徑寫法如正斜線絕對路徑與百分比編碼路徑、網址取不到)不產生輸出檔並reject，訊息每行列出一個無法解析之圖片來源(`unresolved linked picture: <來源>`)，可解析之路徑寫法詳見README〈圖片〉
  *
+ * 入口檢測全部先於任何副作用(建資料夾、取轉檔器、起轉檔器)，不合者以固定說明字串reject，訊息只含參數名與規則、不含傳入之值：fpOutDocx須為非空白且可寫入之檔案路徑形式，且不得為輸入之同一檔(fpInHtml與模板，見fpOutDocx)；opt須為一般物件(非一般物件視為皆未給)，只讀其自有屬性，其中之值無效者視為未給而取預設
+ *
  * @param {String} fpInHtml 輸入來源Html檔位置字串
- * @param {String} fpOutDocx 輸入轉出Docx檔位置字串
- * @param {Object} [opt={}] 輸入設定物件，預設{}
- * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔案位置字串，有給時須存在否則reject；未給時依序取模組載入當下工作路徑之`./src/tmp.docx`或`./node_modules/w-html2docx/src/tmp.docx`(套件內建模板)，預設''
- * @param {Array|String} [opt.fontFamilies=['標楷體','Times New Roman']] 輸入轉出Docx時強制更改字型陣列或字串，陣列順序為變更順序，若有要覆寫字型得放後面。預設['標楷體','Times New Roman']
- * @param {Number} [opt.imgRatioWidthMax=1] 輸入圖片最大寬度比例，值介於0至1，圖片最大寬度為所在節之版心寬乘以本值，預設1
- * @param {Number} [opt.imgRatioHeightMax=1] 輸入圖片最大高度比例，值介於0至1，圖片最大高度為所在節之版心高乘以0.937043054427296(為圖名預留空間)再乘以本值；有給imgHeightReserveLines且其生效時，改為其算出之高度乘以本值。預設1
+ * @param {String} fpOutDocx 輸入轉出Docx檔位置字串，須為非空白且可寫入之檔案路徑形式(不以分隔字元結尾，最末段為合法之Windows檔名，非`\\.\`裝置命名空間或磁碟區GUID等寫法)，已存在時不得為資料夾，上層資料夾不存在時自動建立；不得為fpInHtml或模板(opt.fpInTemp或內建模板)之同一檔(先比路徑字串：大小寫、分隔字元與`\\?\`寫法視為同一檔；fpOutDocx已存在者再比檔案身分：跟隨連結之磁碟區序號與檔案索引相同即為同一檔，UNC管理分享、8.3短名、經junction或連結到達者、硬連結皆拒；fpOutDocx不存在或檔案系統不提供檔案索引時只有路徑字串可判)，違者reject固定說明字串且不產生任何檔案
+ * @param {Object} [opt={}] 輸入設定物件，須為一般物件(非一般物件視為皆未給)，只讀其自有屬性，預設{}
+ * @param {String} [opt.fpInTemp=''] 輸入Docx模板檔案位置字串，有給時須存在否則reject；未給時依序取模組載入當下工作路徑之`./src/tmp.docx`或`./node_modules/w-html2docx/src/tmp.docx`(套件內建模板)，不得與fpOutDocx為同一檔，預設''
+ * @param {Array|String} [opt.fontFamilies=['標楷體','Times New Roman']] 輸入轉出Docx時強制更改字型陣列或字串，陣列順序為變更順序，若有要覆寫字型得放後面；須為非空字串或元素皆為非空字串之非空陣列，任一元素非字串者整個取預設。預設['標楷體','Times New Roman']
+ * @param {Number} [opt.imgRatioWidthMax=1] 輸入圖片最大寬度比例，值大於0且至多1(數字或數字字串)，超出範圍或非數字取預設，圖片最大寬度為所在節之版心寬乘以本值，預設1
+ * @param {Number} [opt.imgRatioHeightMax=1] 輸入圖片最大高度比例，值大於0且至多1(數字或數字字串)，超出範圍或非數字取預設，圖片最大高度為所在節之版心高乘以0.937043054427296(為圖名預留空間)再乘以本值；有給imgHeightReserveLines且其生效時，改為其算出之高度乘以本值。預設1
  * @param {Integer} [opt.imgHeightReserveLines=null] 輸入行格線模板之圖片下方預留格數，為非負整數，預設null(不啟用)。僅於圖片所在節設有文件格線(Word之「只指定行的格線」「指定行與字元的格線」「文字對齊字元格線」)時生效：圖片最大高度改為(每頁格數－本值)×行距－0.5點，行距為模板之文件格線行距(w:docGrid之w:linePitch)，每頁格數為版心高÷行距之整數部分。行格線下圖片段佔「圖高÷行距」無條件進位之格數，故整頁高之圖下方仍留有本值格數，供間隔段與圖名使用，例如間隔段1格、圖名至多2行時至少給3。格數依實際所佔計，行距18點時12pt中文字每行佔1格、14pt之標楷體每行佔2格。建議再多給1格作為餘裕(如前例給4)：帶段前段後距離之段落會使其後各行不再對齊格線而多佔，頁首頁尾高於邊界時Word亦會縮小本文區，使每頁實際格數少於推算值。給無效值、模板無行格線、或本值不小於每頁格數時不生效，沿用imgRatioHeightMax之預設算法
  * @param {Integer} [opt.saveRetryCount=5] 輸入另存遇暫時性衝突時之重試次數(不含首次)，為非負整數，預設5；無效值沿用預設。多個轉檔同時另存至同一資料夾時，Word(各轉檔各一個實例)偶有一方回報「Word 無法儲存或建立此檔案」(com_error錯誤碼-2146823132，數十毫秒內即失敗，另一實例之暫存檔所致)，轉檔器僅對此碼於同一份文件重試另存；重試用盡仍失敗者照常reject(訊息含重試過程)，其他錯誤(磁碟已滿、路徑無效、輸出檔使用中等)不重試。給0即不重試
  * @param {Number} [opt.saveRetryInterval=300] 輸入另存重試之基準間隔毫秒數，為0至2147483647(計時上限)之數，預設300，無效或超出範圍者沿用預設(由轉檔器判定)；每次實際等待為基準間隔乘以[1,2)之隨機倍率(避免多個失敗者同刻再撞)
@@ -88,64 +87,50 @@ async function WHtml2docx(fpInHtml, fpOutDocx, opt = {}) {
         return Promise.reject(`fpInHtml[${fpInHtml}] does not exist`)
     }
 
-    //fontFamilies
-    let fontFamilies = get(opt, 'fontFamilies')
-    if (isestr(fontFamilies)) {
-        fontFamilies = [fontFamilies]
-    }
-    if (!isearr(fontFamilies)) {
-        fontFamilies = ['標楷體', 'Times New Roman']
+    //fpOutDocx, 入口檢測(輸出路徑形式), 固定字串reject不帶傳入之值, 先於任何副作用
+    let chkOut = chkOutFp(fpOutDocx)
+    if (chkOut.err !== '') {
+        return Promise.reject(chkOut.err)
     }
 
-    //imgRatioWidthMax
-    let imgRatioWidthMax = get(opt, 'imgRatioWidthMax')
-    if (!ispnum(imgRatioWidthMax)) {
-        imgRatioWidthMax = 1
-    }
-    imgRatioWidthMax = cdbl(imgRatioWidthMax)
+    //rd, opt之讀取函數: opt須為一般物件(否則各鍵視為未給), 只讀其自有屬性且每鍵只取一次; 讀取拋錯與無效值皆視為未給而取預設(不拋錯)
+    let rd = getOptReader('w-html2docx WHtml2docx', opt)
 
-    //imgRatioHeightMax
-    let imgRatioHeightMax = get(opt, 'imgRatioHeightMax')
-    if (!ispnum(imgRatioHeightMax)) {
-        imgRatioHeightMax = 1
+    //fontFamilies, 非空字串或元素皆為非空字串之非空陣列, 任一元素非字串者整個取預設; 於檢測當下取副本, 其後只用該副本
+    let fontFamilies = ['標楷體', 'Times New Roman']
+    let fontFamiliesChk = null
+    rd('fontFamilies', null, (v) => {
+        let c = isestr(v) ? [v] : (Array.isArray(v) ? [...v] : null)
+        if (c === null || c.length === 0 || !c.every((s) => isestr(s))) {
+            return false
+        }
+        fontFamiliesChk = c
+        return true
+    }, 'a non-empty string or a non-empty array of non-empty strings', `['標楷體', 'Times New Roman']`)
+    if (fontFamiliesChk !== null) {
+        fontFamilies = fontFamiliesChk
     }
-    imgRatioHeightMax = cdbl(imgRatioHeightMax)
+
+    //imgRatioWidthMax, 大於0且至多1之數字(含數字字串), 其餘取預設1
+    let imgRatioWidthMax = rd.num('imgRatioWidthMax', 1, { gt: 0, max: 1 }, 'a number greater than 0 and at most 1')
+
+    //imgRatioHeightMax, 同imgRatioWidthMax
+    let imgRatioHeightMax = rd.num('imgRatioHeightMax', 1, { gt: 0, max: 1 }, 'a number greater than 0 and at most 1')
 
     //imgHeightReserveLines, 非負整數才採用, 其餘(含Infinity等非有限值)為null(不啟用)
-    let imgHeightReserveLines = get(opt, 'imgHeightReserveLines', null)
-    if (isp0int(imgHeightReserveLines) && Number.isFinite(Number(imgHeightReserveLines))) {
-        imgHeightReserveLines = cint(imgHeightReserveLines)
-    }
-    else {
-        imgHeightReserveLines = null
-    }
+    let imgHeightReserveLines = rd.int('imgHeightReserveLines', null, { min: 0 }, 'a non-negative integer')
 
     //saveRetryCount, 非負整數才採用, 其餘為null(送null時由轉檔器採其預設)
-    let saveRetryCount = get(opt, 'saveRetryCount', null)
-    if (isp0int(saveRetryCount) && Number.isFinite(Number(saveRetryCount))) {
-        saveRetryCount = cint(saveRetryCount)
-    }
-    else {
-        saveRetryCount = null
-    }
+    let saveRetryCount = rd.int('saveRetryCount', null, { min: 0 }, 'a non-negative integer')
 
     //saveRetryInterval, 非負有限數才採用, 其餘為null(送null時由轉檔器採其預設)
-    let saveRetryInterval = get(opt, 'saveRetryInterval', null)
-    if (isp0num(saveRetryInterval) && Number.isFinite(Number(saveRetryInterval))) {
-        saveRetryInterval = cdbl(saveRetryInterval)
-    }
-    else {
-        saveRetryInterval = null
-    }
+    let saveRetryInterval = rd.num('saveRetryInterval', null, { min: 0 }, 'a non-negative number')
 
-    //timeout
-    let timeout = get(opt, 'timeout')
-    if (!ispnum(timeout)) {
-        timeout = null
-    }
+    //timeout, 正數才採用(原值交execProcess, 其自檢), 其餘為null
+    let timeout = rd('timeout', null, (v) => ispnum(v), 'a positive number', 'null')
 
     //fpInTemp
-    let fpInTemp = get(opt, 'fpInTemp')
+    let fpInTemp = rd('fpInTemp', '', (v) => isestr(v), 'a non-empty string', 'the built-in template')
     if (isestr(fpInTemp)) {
 
         //check, 呼叫端有提供時須存在, 與fpInHtml之檢查對稱; 否則會由轉檔器於開啟模板時失敗, 訊息為Word之COM錯誤而看不出是路徑問題
@@ -180,7 +165,13 @@ async function WHtml2docx(fpInHtml, fpOutDocx, opt = {}) {
     //轉絕對路徑
     fpInHtml = path.resolve(fpInHtml)
     fpInTemp = path.resolve(fpInTemp)
-    fpOutDocx = path.resolve(fpOutDocx)
+    fpOutDocx = chkOut.fp
+
+    //輸出不得毀輸入: fpOutDocx不得為fpInHtml或模板(含套件內建模板)之同一檔, 已存在者不得為資料夾; 先於建資料夾與起轉檔器
+    let errTarget = chkOutTarget(fpOutDocx, [{ key: 'fpInHtml', fp: fpInHtml }, { key: 'fpInTemp', fp: fpInTemp }])
+    if (errTarget !== '') {
+        return Promise.reject(errTarget)
+    }
 
     //fdOutDocx, 輸出資料夾不存在時自動建立, 否則Word另存時失敗
     let fdOutDocx = path.dirname(fpOutDocx)

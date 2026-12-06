@@ -2,7 +2,19 @@
 
 本檔記載當前已開發功能之最新狀態(只記現況,過程寫入`sgud/exp/experience.md`),與`sgud/rule/rulebook.md`(藍圖)比對即知尚未做到者.接續工作時先讀本檔.
 
-最近更新:2026-11-27(h439:另存暫時性衝突重試).`package.json`之`version`未動(1.0.79 之現值);`dependencies.wsemi`為`^1.9.83`.
+最近更新:2026-12-07(hd951:入口檢測).`package.json`之`version`為`1.0.93`(本輪未動);`dependencies.wsemi`為`^1.9.104`(本輪未動).本輪之入口檢測程式與測試尚未提交,由主控提交.
+
+## 入口檢測(規則 R-INPUT-01~07,hd951)
+
+| 項目 | 現況 | 規則 | 測試 |
+| --- | --- | --- | --- |
+| 輸出路徑形式 | `src/chkInput.mjs`之`chkOutFp`:`chkPath(fpOutDocx,'fpOutDocx',{nonBlank:true})`,另拒以分隔字元結尾,最末段為裝置名/資料流/`.`/`..`/尾端點或空白,`\\.\`與`\\?\Volume{…}`之裝置命名空間;一律以固定字串 reject,不回顯傳入之值(改前`undefined`以 TypeError 物件 reject,空字串落在 cwd) | R-INPUT-01 | `api-inputChecks`〈R-INPUT-01〉 |
+| 輸出不得毀輸入 | `chkOutTarget`:路徑字串層(`isPathInside` includeSelf,`path.toNamespacedPath` 正規化)與檔案身分層(`statSync` bigint 之`dev:ino`,涵蓋硬連結,junction,UNC 管理分享,8.3 短名)皆拒;輸入含`fpInHtml`與模板(`opt.fpInTemp`或內建`src/tmp.docx`);輸出為既存資料夾亦拒.改前輸出即模板時模板被覆寫(R-WORD-04 之例外已改為入口拒收) | R-INPUT-02 | `api-inputChecks`〈R-INPUT-02〉;`WHtml2docx.test`⑤,⑤b |
+| 比例與數值鍵 | `imgRatioWidthMax`/`imgRatioHeightMax`以`rd.num(k,1,{gt:0,max:1})`,`imgHeightReserveLines`/`saveRetryCount`以`rd.int(k,null,{min:0})`,`saveRetryInterval`以`rd.num(k,null,{min:0})`;無效取預設,不拋錯 | R-INPUT-03,04 | 同上 |
+| 字型清單 | `fontFamilies`逐元素`isestr`,任一不合整個取預設;檢測當下取副本 | R-INPUT-05 | 同上 |
+| opt 讀取 | `getOptReader`:非一般物件各鍵視為未給,只讀自有屬性,每鍵一次,存取器拋錯視為未給 | R-INPUT-06 | 同上 |
+| 待 wsemi(第 917 項) | H2,H8,H12(`fsIsFile`/`fsIsFolder` followLink,`minSize`),H9(ensureBins 錯誤字串)待 wsemi 發布後改用;檔案身分層屆時改用`fsIsSameFile`;H1,H6,H10,H11 為 D 類保留 | R-INPUT-07 | — |
+| 測試替身 | `test/tools/fakeHtml2docx.mjs`以.NET Framework 內建`csc.exe`編譯替身轉檔器(不需 Word):記錄收到之 JSON,**只在夾具資料夾內寫檔**(寫到夾具外者印`error: outside the fixture folder`),預設不覆寫既有檔;`W_FAKE_OVERWRITE=1`時於夾具內覆寫既有檔(R-INPUT-02 之案啟用,使「輸入未被毀」之雜湊斷言有鑑別力) | R-INPUT-01~06 | 同上 |
 
 ## Word 實例(規則 R-WORD-01~06)
 
@@ -10,7 +22,7 @@
 | --- | --- | --- | --- |
 | 取得 Word | `srcPython/htmlToDocx.py`之`htmlToDocx`以`wc.DispatchEx('Word.Application')`另起實例(原`Dispatch`會連上已在執行之 Word) | R-WORD-01 | 〈Word instance isolation〉① |
 | 收尾 | `closeOwnWord`:只關本行程之文件;`countOtherDocs`以物件身分盤點他人文件(含受保護檢視);有他人文件或無法判定時不 Quit;`Visible`/`DisplayAlerts`已移入`try` | R-WORD-02,03 | ③④ |
-| 開檔 | 模板與來源唯讀開啟;`fpOut`即該輸入檔時可寫開啟(`isSamePath`) | R-WORD-04 | ②(同時,錯開 1.5 秒,交錯),⑤ |
+| 開檔 | 模板與來源唯讀開啟;`fpOut`即該輸入檔時可寫開啟(`isSamePath`;轉檔器本身行為未改,但`WHtml2docx`入口自 hd951 起已拒收輸出即輸入,見 R-INPUT-02,故此路徑只在直接執行轉檔器時可達) | R-WORD-04 | ②(同時,錯開 1.5 秒,交錯),⑤ |
 | 另存 | `saveAs2WithRetry`(h439):只對 scode `-2146823132`(兩個 Word 實例同時另存至同一資料夾之衝突)於同一份文件重試,預設 5 次,基準 300 毫秒乘[1,2)隨機倍率;用盡或他種錯誤拋出原例外(fail-closed).`WHtml2docx`之`opt.saveRetryCount`,`opt.saveRetryInterval`傳至轉檔器 | R-WORD-06 | ⑥⑦⑧⑨,〈save retry〉5 案 |
 | 執行檔 | `bin/htmlToDocx.exe`為 h439 重建者(含另存重試;sha256`93151395ab40dba2f2bfbf274141695b8e93e395dd640fef0657ffcdbe0fbf77`,9521895 位元組),**待主控提交**;前版`8bc802a9fb57…`(9521857,hd408 之 Word 實例隔離,提交`f0a400e`) | R-EXE-01 | 模擬夾全套 |
 | 驗證法 | `test/tools/wordInstance.mjs`(可移植輔助,含可見視窗監看,`denyCreateIn`)+`WHtml2docx.test`〈Word instance isolation〉10 案+〈save retry〉5 案(`test/tools/saveRetryProbe.py`,`saveRaceProbe.py`) | — | 修前 exe 紅,新 exe 綠 |
@@ -37,6 +49,8 @@
 | 環境變數與離線 | `W_BIN_CACHE`,`W_BIN_MIRROR`,`W_BIN_OFFLINE`;README〈外部執行檔〉已寫 | R-BIN-04,07 | `api-ensureBins`(T3~T7) |
 
 ## 驗證紀錄
+
+- 2026-12-07(hd951,入口檢測):新測試檔`api-inputChecks`(69 案,以替身轉檔器,不需 Word)修後 69 passing;修前版(`W_HTML2DOCX_TEST_SRC`指向改前之`src`複本)15 passing,52 failing(51 案紅,1 個`before`鉤失敗致〈chkOutTarget〉3 案未執行):〈R-INPUT-01〉31 案紅(30 形式案＋已存在之資料夾),〈R-INPUT-02〉8 案中 7 紅(對照案修前亦綠),〈getFileId〉2,〈R-INPUT-03〉2,〈R-INPUT-04〉4,〈R-INPUT-05〉1,〈R-INPUT-06〉4.全套`test/*.test.mjs` 4 檔(`WHtml2docx.test`,`api-ensureBins`,`api-inputChecks`,`unit-binManifest`,Word 測試閘內)138 passing,0 failing,0 pending.機械變異(`mutcheck`,`--test-files test/api-inputChecks.test.mjs`)共 74 個:第 1 輪(62 案)70/74,存活 4 皆為 wsemi 診斷警告文字(`opt.debug`),補案;最終輪(69 案)`killed 74/74 survived 0`.機械運算子只改單行,另以手動「整層移除」變異於複本驗證(`W_HTML2DOCX_TEST_SRC`):拿掉路徑字串層→1 案紅,拿掉檔案身分層→4 案紅,拿掉整個拒收→8 案紅(字串層與身分層互為冗餘,單行變異殺不到整層失效).外審 go-deepseek 9 條(屬實 7,部分屬實 2)與 4 項無法判定(皆查證為非缺陷或補案),oc-deepseek 額度用盡.替身以`W_FAKE_OVERWRITE=1`於夾具內覆寫既有檔,使「輸入未被毀」之雜湊斷言有鑑別力(拿掉入口檢測之變異＋旗標→輸入確被毀).修前實測(Word 16,複本)見 R-INPUT-02 與 feedback 第 8 列.eslint 改動檔 0 錯誤;private-guard CLEAN.未實跑 w-md2docx 之測試(只讀盤點下游).
 
 - 2026-11-27(h439,另存暫時性衝突重試):成因為兩個 Word 實例同時另存至同一資料夾之毫秒級衝突(scode `-2146823132`),非防毒,非輸出檔被占用,非負載(實證見 experience〈另存暫時性衝突〉).`WHtml2docx.test`新增〈Word instance isolation〉⑥⑦⑧⑨ 與〈save retry〉5 案(合計 68 案);於[清單重產後]之模擬夾(新 exe+重算清單)全套 `mocha --parallel "test/*.test.mjs"` 68 passing / 0 failing / 0 pending;repo 內`npm test`在清單重產前有預期之紅(T2 與依清單取得 exe 之案,同 hd408 第一段).修前(HEAD 之 exe 與 py)新案全紅(⑥⑦⑧⑨ 與〈save retry〉before 鉤子,5 failing);19 項變異(py 14 項:不重試,多重試一次,用盡回成功,任何錯誤皆重試,無隨機倍率,不等待,負次數被採用,預設次數,預設間隔,呼叫點改回直接另存,錯誤碼不符,忽略次數,忽略間隔,間隔不判上限;JS 5 項:不送次數,不送間隔,次數不轉型,間隔 0 視為無效,次數 0 視為無效)全被殺;`saveRaceProbe.py`連跑 20 次(各 30 輪)修後 0 失敗,每次經重試成功 2~17 次(鑑別力前提成立),無重試之變異版每次 1~19 次失敗;eslint 0;private-guard CLEAN.
 
