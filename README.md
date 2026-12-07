@@ -8,8 +8,25 @@ A tool for html2docx.
 [![npm download](https://img.shields.io/npm/dm/w-html2docx.svg)](https://npmjs.org/package/w-html2docx) 
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-html2docx.svg)](https://www.jsdelivr.com/package/npm/w-html2docx)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-html2docx/global.html).
+## 定位
+以Word把html檔套用docx模板轉成docx之Windows工具
+
+## 何時用 / 不適用
+- 適用:把 html 檔轉成 docx,html 內之本機、`data:` 與網址圖片皆內嵌
+- 適用:以自訂之 docx 模板(`opt.fpInTemp`)決定紙張大小與邊界
+- 適用:指定轉出之字型(`opt.fontFamilies`,未給時為標楷體與 Times New Roman),以版心比例限制圖片之最大寬高(`opt.imgRatioWidthMax`、`opt.imgRatioHeightMax`)
+- 不適用:非 Windows,或未安裝 Microsoft Word 之機器
+- 不適用:由 Markdown 產出 docx 請用 w-md2docx(其以本套件完成 docx 階段);以模板套印資料產出 docx 請用 w-tmper-docx
+
+## API 一覽
+<!-- wpt:api:start files=WHtml2docx.mjs,ensureBins.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| WHtml2docx | fpInHtml, fpOutDocx, [opt], [opt.fpInTemp], [opt.fontFamilies], [opt.imgRatioWidthMax], [opt.imgRatioHeightMax], [opt.imgHeightReserveLines], [opt.saveRetryCount], [opt.saveRetryInterval], [opt.timeout] | Html檔轉Docx檔 |
+| ensureBins | [opt] | 取得本套件之外部執行檔: 首次使用時下載(或自鏡像取得)並以bin/manifest.json之SHA-256與大小校驗, 之後自快取取得(亦校驗) |
+
+<!-- wpt:api:end -->
 
 ## Core
 > `w-html2docx` is based on the `win32com` in `python`, and only run in `Windows`.
@@ -61,6 +78,25 @@ test()
 3. **模板settings會帶入輸出文件**：模板`word/settings.xml`內之文件層級設定，轉檔後會保留於輸出docx。
 4. **建議帶入停用影像壓縮旗標**：模板`word/settings.xml`須含`<w:doNotAutoCompressPictures/>`，否則Word轉檔時會將寬圖(約超過1270px)自動降採樣至220ppi並轉存JPEG，導致圖內文字模糊。套件內建模板已含此旗標；外部模板可於Word開啟模板後，勾選[檔案 > 選項 > 進階 > 影像大小和品質 > 不壓縮檔案中的影像]再存檔，或直接編輯`word/settings.xml`加入該元素。
 5. **行格線模板之圖名預留**：模板設有文件格線(如[版面配置 > 版面設定 > 文件格線 > 只指定行的格線])時，Word會把每段之高度進位為行距之整數倍，整頁高之圖片進位後常擠掉其下之圖名。此時可給`opt.imgHeightReserveLines`(預留格數)，圖片最大高度改為`(每頁格數－預留格數)×行距－0.5點`，行距取模板文件格線之行距，每頁格數為版心高÷行距之整數部分。例如行距18點、A4上下邊界各72點之模板每頁38格，圖區塊間有1行間隔段、圖名至多2行時至少給3，建議給4多留1格餘裕；14pt之標楷體每行佔2格，須依實際所佔格數加計。模板無文件格線時此設定不生效，圖片最大高度維持版心高×0.937043054427296×`opt.imgRatioHeightMax`。
+
+## 用法
+前置條件:Windows 且已安裝 Microsoft Word;`htmlToDocx.exe` 於首次轉檔時自動下載,離線部署見〈外部執行檔〉.未給 `opt.fpInTemp` 時,依序取工作目錄之 `./src/tmp.docx`、`./node_modules/w-html2docx/src/tmp.docx` 為模板,故須於含 `node_modules/w-html2docx` 之專案根目錄執行.
+
+```js
+import WHtml2docx from 'w-html2docx'
+
+async function test() {
+
+    let r = await WHtml2docx('./in.html', './out.docx', { imgRatioWidthMax: 0.5 })
+    console.log(r)
+    // => ok
+
+}
+test()
+    .catch((err) => {
+        console.log('catch', err)
+    })
+```
 
 ## 圖片
 
@@ -169,3 +205,6 @@ catch (err) {
     }
 }
 ```
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-html2docx/global.html).
