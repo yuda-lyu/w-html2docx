@@ -58,6 +58,7 @@
 
 - 2026-10-28:`unit-binManifest`(7),`api-ensureBins`(11)新增;`WHtml2docx.test`(20,含新增 1 案,以本機鏡像供檔,實際調用 Word 轉檔)全綠.T8(主幹模式)不適用.
 - 2026-10-29(html2docx-run01):`WHtml2docx.test`新增〈local pictures〉15 案(`api-ensureBins`11,`unit-binManifest`7,`WHtml2docx.test`35,合計 53).於[清單重產後]之模擬夾(新 exe+清單改為其 sha256/size)全套 53 passing;repo 內`npm test`在清單重產前為 12 passing,31 failing,31 項皆為清單與`bin/`不符所致(T2、依清單取 exe 之`WHtml2docx.test`與`api-ensureBins`各案),重產清單後應轉綠.修前(舊 exe)跑〈local pictures〉為 13 failing;變異 M1~M7 除等價之 M4(省略`SavePictureWithDocument=True`)外皆被殺.
+- 現況(2026-12-15,wsemi 1.9.114;未發布): `src/ensureBins.mjs` 只把使用端之 `opt` 以 `callerOpt` 交給 wsemi `fsEnsureBins`,由 wsemi 一處檢測(非一般物件或不可讀即以 `E_ARG` 拒收,只取自有屬性、每鍵讀一次,不收 `pkgRoot`、`floatingManifestUrl`),本套件不自行解構.測試 `test/unit-ensureBinsOpt.test.mjs`(4 案).
 
 - 2026-11-10(hd408 第一段):`WHtml2docx.test`新增〈Word instance isolation〉6 案(合計 59).修前 exe:①③②a④ 4 failing,②b 懸住並跳出可見「檔案使用中」;新 exe(`8bc802a9…`)於[清單重產後]之模擬夾全套 59 passing;repo 內`npm test`在清單重產前為 12 passing,32 failing(皆清單與`bin/`不符).新舊輸出 docx 比對差異在 Word 逐次雜訊內.外審 terra 22 條(屬實 16,部分屬實 6).
 
