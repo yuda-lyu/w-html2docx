@@ -27,7 +27,7 @@ class FakeHtml2docx {
             File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "runs.log"), json + "\\n", new UTF8Encoding(false));
             var o = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
             string fpOut = (string)o["fpOut"];
-            string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", ".."));
+            string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             if (!Path.GetFullPath(fpOut).StartsWith(root, StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("error: outside the fixture folder"); return 0; }
             if (!File.Exists(fpOut) || Environment.GetEnvironmentVariable("W_FAKE_OVERWRITE") == "1") { File.WriteAllText(fpOut, "FAKE DOCX", new UTF8Encoding(false)); }
             Console.WriteLine("success");

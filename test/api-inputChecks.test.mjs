@@ -12,6 +12,7 @@ import { buildFakePkg } from './tools/fakeHtml2docx.mjs'
 //  替身預設不覆寫既有檔, 且只寫於夾具資料夾之內, 故入口檢測被拿掉之變異亦不致毀損repo內檔案(套件內建模板src/tmp.docx仍以雜湊斷言);
 //  R-INPUT-02之案另設W_FAKE_OVERWRITE=1使替身覆寫夾具內之既存檔, 入口檢測失效時輸入檔確實被毀, 雜湊斷言才有鑑別力
 //  訊息斷言用assert.ok加固定說明(不內插傳入之值): 實際值可能為已撤銷之Proxy等, 組失敗訊息時會拋錯而使輸出截斷
+//  檔案符號連結: 建立須特權(本機得EPERM), 故以asFileLink令lstat回報指定路徑為連結(stat照常跟進)模擬; 有權限之機器另以實際連結驗
 describe('WHtml2docx entry checks (fake converter)', function() {
 
     //check
@@ -31,6 +32,42 @@ describe('WHtml2docx entry checks (fake converter)', function() {
 
     let sha = (fp) => crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex')
     let fpNew = () => path.join(fdW, 'out', `o${++seq}.docx`)
+
+    //links, 本測試建立之目錄連結: 由after逐一拆除(只移除連結本身), 再刪除資料夾
+    let links = []
+    function mkJunction(target, link) {
+        fs.symlinkSync(target, link, 'junction')
+        links.push(link)
+        return link
+    }
+    function dropLink(link) {
+        try {
+            fs.lstatSync(link)
+        }
+        catch (e) {
+            return
+        }
+        fs.rmdirSync(link)
+    }
+
+    //asFileLink, 於fun執行期間令lstat回報fps各路徑為檔案符號連結(非檔案), stat照常跟進(不存在者即ENOENT, 等同懸空連結); wsemi與本套件共用內建fs之預設物件
+    async function asFileLink(fps, fun) {
+        let set = new Set(fps.map((v) => path.resolve(v).toLowerCase()))
+        let org = fs.lstatSync
+        fs.lstatSync = function(p, ...args) {
+            if (typeof p === 'string' && set.has(path.resolve(p).toLowerCase())) {
+                return { isSymbolicLink: () => true, isFile: () => false, isDirectory: () => false, isFIFO: () => false, isSocket: () => false, size: 0, dev: 0, ino: 0 }
+            }
+            return org.call(this, p, ...args)
+        }
+        try {
+            assert.ok(fps.every((v) => fs.lstatSync(v).isSymbolicLink() === true), 'the simulation should be in effect')
+            return await fun()
+        }
+        finally {
+            fs.lstatSync = org
+        }
+    }
 
     //call, 呼叫並收集結果(不拋錯)
     async function call(fpIn, fpOut, opt) {
@@ -98,10 +135,9 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             restoreEnv()
         }
 
-        //拆除本測試建立之目錄連結(只移除連結, 回驗目標仍在), 再刪除資料夾
-        let fpLink = path.join(fdW, 'alias')
-        if (fs.existsSync(fpLink)) {
-            fs.rmdirSync(fpLink)
+        //拆除本測試建立之目錄連結(只移除連結, 不跟進目標), 再刪除資料夾
+        for (let fpLink of [path.join(fdW, 'alias'), ...links]) {
+            dropLink(fpLink)
         }
         fs.rmSync(fdW, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
         try {
@@ -118,6 +154,9 @@ describe('WHtml2docx entry checks (fake converter)', function() {
         let msgBlank = 'invalid fpOutDocx: must be a non-blank string'
         let msgNul = 'invalid fpOutDocx: must not contain a NUL character'
         let msgForm = 'invalid fpOutDocx: must be a file path'
+        let msgLong = 'invalid fpOutDocx: file name too long'
+        let msgExist = 'invalid fpOutDocx: must be a file or not exist'
+        let msgUnder = 'invalid fpOutDocx: must be under a folder'
         let rv = Proxy.revocable({}, {})
         rv.revoke()
         let cases = [
@@ -151,6 +190,12 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             ['UNC分享根', '\\\\localhost\\C$\\', msgForm],
             ['裝置命名空間(具名管道)', `\\\\.\\pipe\\${tokenExist}`, msgForm],
             ['裝置命名空間(磁碟區GUID)', `\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\${tokenExist}.docx`, msgForm],
+            ['遠端具名管道', `\\\\localhost\\pipe\\${tokenExist}`, msgForm],
+            ['遠端具名管道(斜線寫法)', `//localhost/pipe/${tokenExist}`, msgForm],
+            ['\\\\?\\UNC寫法之遠端具名管道', `\\\\?\\UNC\\localhost\\pipe\\${tokenExist}`, msgForm],
+            ['只有伺服器名之UNC', '\\\\localhost', msgForm],
+            ['不帶尾端分隔字元之UNC分享根', '\\\\localhost\\C$', msgForm],
+            ['檔名超過255字元', `${fdW}/neverMade/${tokenExist}${'a'.repeat(240)}.docx`, msgLong],
         ]
 
         for (let i = 0; i < cases.length; i++) {
@@ -168,16 +213,45 @@ describe('WHtml2docx entry checks (fake converter)', function() {
 
         it('R-INPUT-01 已存在之資料夾: reject固定說明字串, 不啟動轉檔器', async function() {
             let c = await call(fpHtml, fdW)
-            assert.ok(c.rejected === true && c.e === 'invalid fpOutDocx: must not be an existing folder', 'should reject with the fixed text')
+            assert.ok(c.rejected === true && c.e === msgExist, 'should reject with the fixed text')
             assert.ok(fk.runs().length === 0, 'the converter should not be started')
 
             //跟隨連結: 經目錄連結到達之資料夾亦同(下一案之連結由本案建立並於after拆除)
             let fpLink = path.join(fdW, 'alias')
             fs.symlinkSync(fdW, fpLink, 'junction')
             let c2 = await call(fpHtml, fpLink)
-            assert.ok(c2.rejected === true && c2.e === 'invalid fpOutDocx: must not be an existing folder', 'a folder reached by a junction should be rejected too')
+            assert.ok(c2.rejected === true && c2.e === msgExist, 'a folder reached by a junction should be rejected too')
             fs.rmdirSync(fpLink)
             assert.ok(fs.existsSync(fdW) === true && fs.existsSync(fpHtml) === true, 'the junction target should be intact')
+        })
+
+        it('R-INPUT-01 上層為檔案或不存在之磁碟機: 以固定說明reject, 不回顯路徑, 不啟動轉檔器', async function() {
+            let drive = [...'QRSTUVWXYZ'].find((v) => !fs.existsSync(`${v}:\\`))
+            assert.ok(drive !== undefined, 'a free drive letter is needed')
+            for (let v of [path.join(fpHtml, `${tokenExist}.docx`), path.join(fpHtml, 'sub', `${tokenExist}.docx`), `${drive}:\\${tokenExist}\\x.docx`]) {
+                let c = await call(fpHtml, v)
+                assert.ok(c.rejected === true && c.e === msgUnder, 'should reject with the fixed text')
+                assert.ok(c.e.includes(tokenExist) === false, 'message should not echo the given value')
+            }
+            assert.ok(fk.runs().length === 0, 'the converter should not be started')
+        })
+
+        it('R-INPUT-01 懸空之junction或指向檔案之junction: 為輸出位置者reject「須為檔案或不存在」, 為上層者reject「須位於資料夾之下」, 不啟動轉檔器', async function() {
+            let fdGone = path.join(fdW, `gone-${tokenExist}`)
+            fs.mkdirSync(fdGone, { recursive: true })
+            let jDang = mkJunction(fdGone, path.join(fdW, 'j01-dang'))
+            fs.rmdirSync(fdGone)
+            let jFile = mkJunction(fpHtml, path.join(fdW, 'j01-file'))
+            for (let j of [jDang, jFile]) {
+                let c = await call(fpHtml, j)
+                assert.ok(c.rejected === true && c.e === msgExist, 'the link itself as the output should be rejected')
+                let c2 = await call(fpHtml, path.join(j, `${tokenExist}.docx`))
+                assert.ok(c2.rejected === true && c2.e === msgUnder, 'an output below the link should be rejected')
+            }
+            assert.ok(fk.runs().length === 0, 'the converter should not be started')
+            assert.ok(fs.existsSync(fdGone) === false, 'the target of the dangling link should not be created')
+            dropLink(jDang)
+            dropLink(jFile)
         })
 
         it('R-INPUT-01 合法輸出路徑(相對, 絕對, 巢狀不存在之資料夾, 含中文與空白之檔名): 轉檔成功並自動建立上層資料夾, 轉檔器收到絕對路徑', async function() {
@@ -341,43 +415,65 @@ describe('WHtml2docx entry checks (fake converter)', function() {
 
     })
 
-    describe('R-INPUT-02 getFileId(檔案身分)', function() {
+    describe('R-INPUT-02 chkOutTarget(檔案身分層)', function() {
 
-        it('不存在, 取不到者回空字串; 一般檔案回dev:ino; 硬連結同值, 複本不同值', async function() {
-            let { getFileId } = await import(pathToFileURL(path.join(fdW, 'pkg', 'src', 'chkInput.mjs')).href)
-            assert.strict.deepEqual('', getFileId(path.join(fdW, 'no-such-file.bin')))
-            let id = getFileId(fpHtml)
-            assert.ok(/^\d+:\d+$/.test(id), 'should be dev:ino')
+        let chkOutTarget = null
+        let msg = 'invalid fpOutDocx: must not be the same file as fpInHtml'
+        let judge = (fpOut, fpIn) => chkOutTarget(fpOut, [{ key: 'fpInHtml', fp: fpIn }])
+
+        before(async function() {
+            let m = await import(pathToFileURL(path.join(fdW, 'pkg', 'src', 'chkInput.mjs')).href)
+            chkOutTarget = m.chkOutTarget
+        })
+
+        it('路徑字串不同者: 輸出不存在不判; 硬連結判為同一檔; 內容相同之複本不判', function() {
             let fpLk = path.join(fdW, 'id-hard.html')
             let fpCp = path.join(fdW, 'id-copy.html')
             fs.rmSync(fpLk, { force: true })
             fs.linkSync(fpHtml, fpLk)
             fs.copyFileSync(fpHtml, fpCp)
-            assert.strict.deepEqual(id, getFileId(fpLk))
-            assert.ok(getFileId(fpCp) !== id, 'a copy should have another identity')
+            assert.strict.deepEqual('', judge(path.join(fdW, 'no-such-file.bin'), fpHtml))
+            assert.strict.deepEqual(msg, judge(fpLk, fpHtml))
+            assert.strict.deepEqual('', judge(fpCp, fpHtml))
             fs.rmSync(fpLk, { force: true })
             fs.rmSync(fpCp, { force: true })
         })
 
-        it('檔案系統不提供ino(0)或取值拋錯者回空字串, 不判; 以bigint取值(ino超出安全整數不失真)', async function() {
-            let { getFileId } = await import(pathToFileURL(path.join(fdW, 'pkg', 'src', 'chkInput.mjs')).href)
-            let seen = []
-            let fsx = {
-                statSync: (fp, o) => {
-                    seen.push(o)
-                    if (fp === 'zero') {
-                        return { dev: 1n, ino: 0n }
-                    }
-                    if (fp === 'big') {
-                        return { dev: 7n, ino: 1152921504606846977n } //2^60+1, 超出安全整數
-                    }
-                    throw new Error('x')
-                },
+        it('檔案系統不提供ino(0)或取狀態拋錯者不判; 以bigint取狀態(超出安全整數之相異ino不併為同一檔)', function() {
+            //以狀態替身驗: 2^60+1與2^60+2轉為Number即相等
+            let stats = {
+                'zz-zero-a': { dev: 1n, ino: 0n },
+                'zz-zero-b': { dev: 1n, ino: 0n },
+                'zz-big-a': { dev: 7n, ino: 1152921504606846977n },
+                'zz-big-b': { dev: 7n, ino: 1152921504606846978n },
+                'zz-big-c': { dev: 7n, ino: 1152921504606846977n },
+                'zz-dev': { dev: 8n, ino: 1152921504606846977n },
             }
-            assert.strict.deepEqual('', getFileId('zero', fsx))
-            assert.strict.deepEqual('7:1152921504606846977', getFileId('big', fsx))
-            assert.strict.deepEqual('', getFileId('throws', fsx))
-            assert.strict.deepEqual([{ bigint: true }, { bigint: true }, { bigint: true }], seen)
+            let seen = []
+            let org = fs.statSync
+            fs.statSync = function(p, o) {
+                let k = typeof p === 'string' ? path.basename(p) : ''
+                if (k.startsWith('zz-')) {
+                    seen.push(Boolean(o && o.bigint))
+                    if (!stats[k]) {
+                        throw new Error('x')
+                    }
+                    return stats[k]
+                }
+                return org.apply(this, arguments)
+            }
+            try {
+                let at = (k) => path.join(fdW, k)
+                assert.strict.deepEqual('', judge(at('zz-zero-a'), at('zz-zero-b')))
+                assert.strict.deepEqual('', judge(at('zz-big-a'), at('zz-big-b')))
+                assert.strict.deepEqual('', judge(at('zz-big-a'), at('zz-dev')))
+                assert.strict.deepEqual(msg, judge(at('zz-big-a'), at('zz-big-c')))
+                assert.strict.deepEqual('', judge(at('zz-big-a'), at('zz-throws')))
+                assert.ok(seen.length > 0 && seen.every((v) => v === true), 'the identity should be read with bigint')
+            }
+            finally {
+                fs.statSync = org
+            }
         })
 
     })
@@ -688,7 +784,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             }
         })
 
-        it('R-INPUT-06 opt.fpInTemp: 非字串或空字串取內建模板; 有給須存在, 否則reject(沿用既有訊息格式)', async function() {
+        it('R-INPUT-06 opt.fpInTemp: 非字串或空字串取內建模板; 有給須存在, 否則以固定說明reject', async function() {
             for (let v of [123, '', true, [], {}, null, undefined]) {
                 let o = await okRun({ fpInTemp: v })
                 assert.strict.deepEqual(fpBuiltin, o.fpInTemp)
@@ -698,7 +794,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
 
             fk.reset()
             let c = await call(fpHtml, fpNew(), { fpInTemp: path.join(fdW, 'no-such.docx') })
-            assert.ok(c.rejected === true && typeof c.e === 'string' && c.e.startsWith('fpInTemp[') && c.e.endsWith('does not exist'), 'should reject the missing template')
+            assert.ok(c.rejected === true && c.e === 'invalid fpInTemp: must be an existing file', 'should reject the missing template')
             assert.strict.deepEqual(0, fk.runs().length)
         })
 
@@ -712,6 +808,305 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             fk.reset()
             let c = await call(fpHtml, fpNew(), { timeout: 1 })
             assert.ok(c.rejected === true, 'a timeout of 1 ms should reject')
+        })
+
+    })
+
+    describe('R-INPUT-07 連結之跟隨', function() {
+
+        let msgHtml = 'invalid fpInHtml: must be an existing file'
+        let msgTemp = 'invalid fpInTemp: must be an existing file'
+
+        it('R-INPUT-07 輸出資料夾為指向既有資料夾之junction: 轉檔成功, 產出落於目標資料夾, 其下不存在之資料夾自動建立', async function() {
+            let fdReal = path.join(fdW, 'real-out')
+            fs.mkdirSync(fdReal, { recursive: true })
+            let jn = mkJunction(fdReal, path.join(fdW, 'jn-out'))
+            let c = await call(fpHtml, path.join(jn, 'a.docx'))
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.deepEqual(path.join(jn, 'a.docx'), fk.runs()[0].fpOut)
+            assert.strict.deepEqual(true, fs.existsSync(path.join(fdReal, 'a.docx')))
+            let c2 = await call(fpHtml, path.join(jn, 'sub', 'b.docx'))
+            assert.ok(c2.rejected === false && c2.r === 'ok', 'should resolve ok')
+            assert.strict.deepEqual(true, fs.existsSync(path.join(fdReal, 'sub', 'b.docx')))
+            dropLink(jn)
+            assert.strict.deepEqual(true, fs.existsSync(path.join(fdReal, 'a.docx')))
+        })
+
+        it('R-INPUT-07 fpInHtml, opt.fpInTemp, 套件內建模板為檔案連結(模擬): 跟隨而轉檔, 轉檔器收到連結之路徑', async function() {
+            await asFileLink([fpHtml], async () => {
+                let o = await okRun(undefined)
+                assert.strict.deepEqual(path.resolve(fpHtml), o.fpInSrc)
+            })
+            await asFileLink([fpTemp], async () => {
+                let o = await okRun({ fpInTemp: fpTemp })
+                assert.strict.deepEqual(fpTemp, o.fpInTemp)
+            })
+            await asFileLink([fpBuiltin], async () => {
+                let o = await okRun(undefined)
+                assert.strict.deepEqual(fpBuiltin, o.fpInTemp)
+            })
+        })
+
+        it('R-INPUT-07 實際之檔案符號連結為fpInHtml與opt.fpInTemp: 轉檔成功(無建立權限時略過)', async function() {
+            let fpLinkHtml = path.join(fdW, 'sym.html')
+            let fpLinkTemp = path.join(fdW, 'sym.docx')
+            try {
+                fs.symlinkSync(fpHtml, fpLinkHtml, 'file')
+                fs.symlinkSync(fpTemp, fpLinkTemp, 'file')
+            }
+            catch (err) {
+                if (err.code !== 'EPERM') {
+                    throw err
+                }
+                console.log('      (skip) no privilege to create a file symlink')
+                this.skip()
+            }
+            let c = await call(fpLinkHtml, fpNew(), { fpInTemp: fpLinkTemp })
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.deepEqual([fpLinkHtml, fpLinkTemp], [fk.runs()[0].fpInSrc, fk.runs()[0].fpInTemp])
+            fs.rmSync(fpLinkHtml)
+            fs.rmSync(fpLinkTemp)
+        })
+
+        it('R-INPUT-07 建立輸出資料夾之際該處已由他方建成指向資料夾之junction(模擬): 視為已建立而轉檔', async function() {
+            let fdReal = path.join(fdW, 'race-real')
+            fs.mkdirSync(fdReal, { recursive: true })
+            let jn = path.join(fdW, 'race-jn')
+            let org = fs.mkdirSync
+            fs.mkdirSync = function(p, ...args) {
+                if (typeof p === 'string' && path.resolve(p) === jn) {
+                    mkJunction(fdReal, jn)
+                    return undefined
+                }
+                return org.call(this, p, ...args)
+            }
+            let c = null
+            try {
+                c = await call(fpHtml, path.join(jn, 'x.docx'))
+            }
+            finally {
+                fs.mkdirSync = org
+            }
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.deepEqual(true, fs.existsSync(path.join(fdReal, 'x.docx')))
+            dropLink(jn)
+        })
+
+        it('R-INPUT-07 套件內建模板之第二候選(工作目錄下node_modules/w-html2docx/src/tmp.docx): 第一候選不存在時採用, 為檔案連結(模擬)者亦跟隨; 兩者皆無者拒', async function() {
+            //兩候選取自工作目錄, 而工作目錄於模組載入時固定, 故另置一份模擬安裝夾, 於另一工作目錄載入
+            let fdPkg3 = path.join(fdW, 'pkg3')
+            fs.cpSync(path.join(fdW, 'pkg'), fdPkg3, { recursive: true })
+            let fdCwd = path.join(fdW, 'cwd2')
+            let fpNM = path.join(fdCwd, 'node_modules', 'w-html2docx', 'src', 'tmp.docx')
+            fs.mkdirSync(path.dirname(fpNM), { recursive: true })
+            fs.copyFileSync(fpBuiltin, fpNM)
+            let cwd = process.cwd()
+            let m = null
+            process.chdir(fdCwd)
+            try {
+                m = await import(pathToFileURL(path.join(fdPkg3, 'src', 'WHtml2docx.mjs')).href)
+            }
+            finally {
+                process.chdir(cwd)
+            }
+            let run = async () => {
+                fk.reset()
+                assert.strict.deepEqual('ok', await m.default(fpHtml, fpNew()))
+                return fk.runs()[0].fpInTemp
+            }
+            assert.strict.deepEqual(fpNM, await run())
+            await asFileLink([fpNM], async () => {
+                assert.strict.deepEqual(fpNM, await run())
+            })
+            fs.rmSync(fpNM)
+            fk.reset()
+            let e = null
+            await m.default(fpHtml, fpNew()).catch((err) => {
+                e = err
+            })
+            assert.strict.deepEqual('can not find folder for tmp.docx', e)
+            assert.strict.deepEqual(0, fk.runs().length)
+        })
+
+        it('R-INPUT-07 懸空連結, 指向資料夾或檔案之junction, 懸空之檔案連結(模擬)為輸入者仍拒, 不啟動轉檔器', async function() {
+            let fdGone = path.join(fdW, 'gone-in')
+            fs.mkdirSync(fdGone, { recursive: true })
+            let jDang = mkJunction(fdGone, path.join(fdW, 'j07-dang'))
+            fs.rmdirSync(fdGone)
+            let fdReal = path.join(fdW, 'real-in')
+            fs.mkdirSync(fdReal, { recursive: true })
+            let jDir = mkJunction(fdReal, path.join(fdW, 'j07-dir'))
+            let jFile = mkJunction(fpHtml, path.join(fdW, 'j07-file'))
+            let fpNo = path.join(fdW, 'no-such-link.html')
+
+            async function rejectIn(v) {
+                let c = await call(v, fpNew())
+                assert.ok(c.rejected === true && c.e === msgHtml, 'should reject the input html')
+                let c2 = await call(fpHtml, fpNew(), { fpInTemp: v })
+                assert.ok(c2.rejected === true && c2.e === msgTemp, 'should reject the template')
+            }
+
+            for (let v of [jDang, jDir, jFile]) {
+                await rejectIn(v)
+            }
+            await asFileLink([fpNo], () => rejectIn(fpNo))
+            assert.ok(fk.runs().length === 0, 'the converter should not be started')
+            for (let v of [jDang, jDir, jFile]) {
+                dropLink(v)
+            }
+            assert.strict.deepEqual(true, fs.existsSync(fdReal) && fs.existsSync(fpHtml))
+        })
+
+        it('R-INPUT-07 輸出須非空: 空檔(轉檔器未寫出)判未產出, 1位元組即為非空; 輸出經檔案連結(模擬)到達且由轉檔器寫出者判已產出', async function() {
+            let fdOut = path.join(fdW, 'out7')
+            fs.mkdirSync(fdOut, { recursive: true })
+            let fpEmpty = path.join(fdOut, 'empty.docx')
+            fs.writeFileSync(fpEmpty, '')
+            let c = await call(fpHtml, fpEmpty)
+            assert.ok(c.rejected === true && c.e === 'fpOutDocx was not generated', 'an empty output should be rejected')
+            assert.strict.deepEqual(1, fk.runs().length)
+
+            let fpOne = path.join(fdOut, 'one.docx')
+            fs.writeFileSync(fpOne, 'x')
+            let c1 = await call(fpHtml, fpOne)
+            assert.ok(c1.rejected === false && c1.r === 'ok', 'a 1-byte output counts as non-empty')
+
+            //替身覆寫既存檔, 故輸出內容確為本次所寫(起始為空檔)
+            let fpLinked = path.join(fdOut, 'linked.docx')
+            fs.writeFileSync(fpLinked, '')
+            let bk = process.env.W_FAKE_OVERWRITE
+            process.env.W_FAKE_OVERWRITE = '1'
+            try {
+                let c2 = await asFileLink([fpLinked], () => call(fpHtml, fpLinked))
+                assert.ok(c2.rejected === false && c2.r === 'ok', 'a non-empty output reached by a link should be accepted')
+            }
+            finally {
+                if (bk === undefined) {
+                    delete process.env.W_FAKE_OVERWRITE
+                }
+                else {
+                    process.env.W_FAKE_OVERWRITE = bk
+                }
+            }
+            assert.strict.deepEqual('FAKE DOCX', fs.readFileSync(fpLinked, 'utf8'))
+        })
+
+    })
+
+    describe('R-INPUT-07 失敗訊息不回顯路徑', function() {
+
+        it('R-INPUT-07 輸入html不存在, 模板不存在, 無法建立輸出資料夾, 輸出未產生: 固定字串reject, 不含任何傳入之路徑', async function() {
+            let token = 'TOKEN_NOT_ECHOED'
+            let fdOutside = path.resolve(`./test/_tmp/api-inputChecks-outside-${token}`)
+            try {
+                let c1 = await call(path.join(fdW, `${token}.html`), fpNew())
+                assert.strict.deepEqual('invalid fpInHtml: must be an existing file', c1.e)
+                let c2 = await call(fpHtml, fpNew(), { fpInTemp: path.join(fdW, `${token}.docx`) })
+                assert.strict.deepEqual('invalid fpInTemp: must be an existing file', c2.e)
+                //上層資料夾名含<者通過入口檢測(只驗最末段)而建立失敗
+                let c3 = await call(fpHtml, path.join(fdW, 'out5', `${token}<`, 'x.docx'))
+                assert.strict.deepEqual('can not create folder for fpOutDocx', c3.e)
+                assert.strict.deepEqual(0, fk.runs().length)
+                //夾具外之輸出: 替身印error而離開碼0且不寫檔
+                let c4 = await call(fpHtml, path.join(fdOutside, 'x.docx'))
+                assert.strict.deepEqual('fpOutDocx was not generated', c4.e)
+                assert.strict.deepEqual(1, fk.runs().length)
+                for (let c of [c1, c2, c3, c4]) {
+                    assert.ok(c.rejected === true && c.e.includes(token) === false, 'message should not echo the path')
+                }
+            }
+            finally {
+                fs.rmSync(fdOutside, { recursive: true, force: true })
+            }
+        })
+
+    })
+
+    describe('R-INPUT-07 轉檔器取不到之拒絕字串', function() {
+
+        async function rejectText(env, fn = WHtml2docx) {
+            let keys = Object.keys(env)
+            let bk = {}
+            for (let k of keys) {
+                bk[k] = process.env[k]
+                if (env[k] === undefined) {
+                    delete process.env[k]
+                }
+                else {
+                    process.env[k] = env[k]
+                }
+            }
+            try {
+                let c = { rejected: false, e: null }
+                await fn(fpHtml, fpNew()).catch((err) => {
+                    c = { rejected: true, e: err }
+                })
+                let e = null
+                await fn.ensureBins().catch((err) => {
+                    e = err
+                })
+                return { c, e }
+            }
+            finally {
+                for (let k of keys) {
+                    if (bk[k] === undefined) {
+                        delete process.env[k]
+                    }
+                    else {
+                        process.env[k] = bk[k]
+                    }
+                }
+            }
+        }
+
+        it('R-INPUT-07 離線缺檔與清單無效: 以wsemi錯誤之rejectText為拒絕字串(錯誤碼, 不含路徑; 離線缺檔者含檔名), 不啟動轉檔器', async function() {
+            let a = await rejectText({ W_BIN_MIRROR: undefined, W_BIN_CACHE: path.join(fdW, 'cache-empty') })
+            assert.ok(a.c.rejected === true && a.c.e === a.e.rejectText, 'should reject with err.rejectText')
+            assert.ok(/^\[E_OFFLINE_MISSING\] htmlToDocx\.exe: /.test(a.c.e), 'code and file name')
+            assert.ok(a.c.e.includes(fdW) === false, 'no path')
+
+            //清單無效: 另一份模擬安裝夾(ESM快取使同一路徑不能換內容)之bin/manifest.json改壞
+            let fdPkg4 = path.join(fdW, 'pkg4')
+            fs.cpSync(path.join(fdW, 'pkg'), fdPkg4, { recursive: true })
+            fs.writeFileSync(path.join(fdPkg4, 'bin', 'manifest.json'), '{"schema":1}')
+            let m = await import(pathToFileURL(path.join(fdPkg4, 'src', 'WHtml2docx.mjs')).href)
+            let b = await rejectText({}, m.default)
+            assert.ok(b.c.rejected === true && b.c.e === b.e.rejectText, 'should reject with err.rejectText')
+            assert.ok(/^\[E_MANIFEST\] /.test(b.c.e) && b.c.e.includes(fdW) === false, 'code, no path')
+            assert.strict.deepEqual(0, fk.runs().length)
+        })
+
+        it('R-INPUT-07 ensureBins之拒絕值沒有可用之rejectText(非物件等): 以固定字串reject, 有者原樣', async function() {
+            //另一份模擬安裝夾之ensureBins.mjs為替身(ESM快取使同一路徑不能換替身)
+            let fdSrc = path.join(fdW, 'pkg2', 'src')
+            fs.cpSync(path.join(fdW, 'pkg', 'src'), fdSrc, { recursive: true })
+            fs.writeFileSync(path.join(fdSrc, 'ensureBins.mjs'), 'function ensureBins() {\n    return Promise.reject(globalThis.wHtml2docxRejectValue)\n}\nexport default ensureBins\n')
+            let m = await import(pathToFileURL(path.join(fdSrc, 'WHtml2docx.mjs')).href)
+            let fix = 'can not get htmlToDocx.exe'
+            try {
+                for (let [v, want] of [['boom', fix], [undefined, fix], [null, fix], [new Error('m'), fix], [{ code: 'E_X', message: 'm' }, fix], [{ rejectText: '' }, fix], [{ rejectText: 5 }, fix], [{ rejectText: '[E_Y] z' }, '[E_Y] z']]) {
+                    globalThis.wHtml2docxRejectValue = v
+                    let e = null
+                    await m.default(fpHtml, fpNew()).catch((err) => {
+                        e = err
+                    })
+                    assert.strict.deepEqual(want, e)
+                }
+            }
+            finally {
+                delete globalThis.wHtml2docxRejectValue
+            }
+        })
+
+    })
+
+    describe('R-INPUT-05 fontFamilies之陣列判定(isarr)', function() {
+
+        it('R-INPUT-05 自帶Symbol.toStringTag之陣列不視為陣列, 取預設', async function() {
+            let arr = ['A']
+            Object.defineProperty(arr, Symbol.toStringTag, { value: 'X' })
+            let o = await okRun({ fontFamilies: arr })
+            assert.strict.deepEqual(['標楷體', 'Times New Roman'], o.fontFamilies)
         })
 
     })

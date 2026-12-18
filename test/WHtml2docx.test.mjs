@@ -244,22 +244,22 @@ describe('WHtml2docx input checks', function() {
 
     //以下不需Word即可執行, 皆於轉檔前被擋下
 
-    it('fpInHtml不存在時reject並含路徑', async function() {
+    it('fpInHtml不存在時以固定說明reject, 不回顯路徑', async function() {
         let err = null
         await WHtml2docx('./test/no-such-file.html', './test/_tmp/WHtml2docx/x.docx')
             .catch((e) => {
                 err = e
             })
-        assert.strict.deepEqual(true, typeof err === 'string' && err.includes('fpInHtml[') && err.includes('does not exist'))
+        assert.strict.deepEqual('invalid fpInHtml: must be an existing file', err)
     })
 
-    it('fpInTemp有給但不存在時reject並含路徑', async function() {
+    it('fpInTemp有給但不存在時以固定說明reject, 不回顯路徑', async function() {
         let err = null
         await WHtml2docx('./test/ztmp.html', './test/_tmp/WHtml2docx/x.docx', { fpInTemp: './test/no-such-temp.docx' })
             .catch((e) => {
                 err = e
             })
-        assert.strict.deepEqual(true, typeof err === 'string' && err.includes('fpInTemp[') && err.includes('does not exist'))
+        assert.strict.deepEqual('invalid fpInTemp: must be an existing file', err)
         assert.strict.deepEqual(false, w.fsIsFolder('./test/_tmp/WHtml2docx')) //於檢查階段即reject, 不會建立輸出資料夾
     })
 

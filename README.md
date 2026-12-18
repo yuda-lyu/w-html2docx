@@ -162,6 +162,25 @@ error: com_error: (-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '
 5. **`opt.fontFamilies`須為非空字串，或元素皆為非空字串之非空陣列**：改前`[123]`、`['A', 123]`、`['A', '']`原樣交轉檔器；改後任一元素非字串或為空字串者整個取預設`['標楷體', 'Times New Roman']`。
 6. **`opt`須為一般物件，只讀其自有屬性**：陣列、函式、類別實例、帶繼承鍵者(如`Object.create({ imgRatioWidthMax: 0.5 })`)視為各鍵皆未給；屬性之存取器拋錯視為未給(改前以拋出之錯誤物件reject)。
 
+本次調整(`1.0.104`之後的版本)：連結之跟隨、失敗訊息不回顯路徑、改用wsemi之檔案檢測函數。轉檔成功時之輸出與函式簽章不變。
+
+1. **指向資料夾或檔案之連結改為跟隨**：輸出資料夾為junction(指向既有資料夾)者改前reject `can not create folder[…] for fpOutDocx`，改後照常轉檔；`fpInHtml`、`opt.fpInTemp`與內建模板為檔案符號連結者改前回「不存在」，改後跟隨連結。懸空連結仍拒。
+2. **輸出路徑`fpOutDocx`之判定改用wsemi`fsChkFileTarget`**：改前通過入口之下列路徑，改後於入口reject：`\\srv\pipe\…`、`\\?\UNC\srv\pipe\…`之類之具名管道路徑與只有伺服器名或分享根之UNC(`\\srv`、`\\srv\share`；`\\report.docx`之類只有一段者亦屬此類，改前經路徑正規化落至目前磁碟根之`report.docx`)為`invalid fpOutDocx: must be a file path`；檔名超過255字元為`invalid fpOutDocx: file name too long`。上層為檔案、懸空或指向檔案之junction、或不存在之磁碟機或分享者，reject `invalid fpOutDocx: must be under a folder`(改前為`can not create folder[…] for fpOutDocx`)。`fpOutDocx`本身為既存資料夾(含指向資料夾之junction)者，reject `invalid fpOutDocx: must be a file or not exist`(改前為`invalid fpOutDocx: must not be an existing folder`)；為懸空連結者同此訊息(改前通過入口)。輸出路徑之上述檢測先於模板之檢查，故兩者皆不合時回輸出路徑之訊息(改前既存資料夾之檢查在模板之後)。
+3. **`\\?\`起首之`fpOutDocx`**：上層只有磁碟根(`\\?\C:\x.docx`)或須由磁碟根起新建資料夾(`\\?\C:\新資料夾\x.docx`)者，改後於入口reject `invalid fpOutDocx: must be under a folder`(Node無法`stat` `\\?\C:\`)；其餘`\\?\`寫法通過入口。另實測(Word 16)：上層資料夾已存在之`\\?\<磁碟>:\…`路徑，Word另存亦失敗(轉檔器回`指令失敗`)，改前亦然，故輸出路徑請勿加此前綴。
+4. **失敗訊息不再回顯路徑**(依訊息字樣判斷者須改)：
+
+   | 情形 | 改前 | 改後 |
+   |---|---|---|
+   | html檔不存在或非檔案 | `fpInHtml[<路徑>] does not exist` | `invalid fpInHtml: must be an existing file` |
+   | 模板不存在或非檔案 | `fpInTemp[<路徑>] does not exist` | `invalid fpInTemp: must be an existing file` |
+   | 無法建立輸出資料夾 | `can not create folder[<資料夾>] for fpOutDocx` | `can not create folder for fpOutDocx` |
+   | 轉檔器結束而未產出檔案 | `fpOutDocx[<路徑>] was not generated: <轉檔器輸出>` | `fpOutDocx was not generated`(轉檔器輸出不再附於訊息) |
+
+   套件內建模板缺檔之訊息(`can not find folder for tmp.docx`)不變。轉檔器以非0離開碼結束時，reject字串仍為其輸出原文(其中可能含路徑，例如無法解析之圖片來源)。
+
+5. **取不到執行檔之reject字串改用wsemi之`rejectText`**：格式仍為`[<錯誤代碼>] <說明>`；離線缺檔之說明改為`[E_OFFLINE_MISSING] htmlToDocx.exe: missing from the cache and the mirror while offline; for offline preparation call ensureBins() and read err.missing[] (cachePath, mirrorPath) to get where to put it`(仍含錯誤代碼與檔名、不含路徑與sha256)。
+6. **`opt.fontFamilies`之陣列判定改用wsemi之`isarr`**：自帶`Symbol.toStringTag`之陣列(標籤非`Array`者)改後視為非陣列而取預設。
+
 ## 外部執行檔
 
 本套件轉檔時需要下列外部執行檔，不含於npm包：
@@ -178,7 +197,7 @@ error: com_error: (-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '
 - 離線部署：
   1. 在可連網之電腦設`W_BIN_CACHE=<空資料夾>`，呼叫本套件之`ensureBins()`一次(或轉檔一次)。
   2. 把該資料夾整個帶到內網電腦，設`W_BIN_MIRROR=<該資料夾>`(全離線時另設`W_BIN_OFFLINE=1`)。
-- `WHtml2docx()`取不到執行檔時reject字串(含錯誤代碼，如`[E_OFFLINE_MISSING]`、`[E_HASH_MISMATCH]`)；離線缺檔之字串(`[E_OFFLINE_MISSING] …`)只含檔名與固定說明，**不含路徑與sha256**(字串無結構欄位)；直接呼叫`ensureBins()`(`WHtml2docx.ensureBins`或`w-html2docx/src/ensureBins.mjs`)則reject帶`code`之Error。
+- `WHtml2docx()`取不到執行檔時reject字串(wsemi之`rejectText`，含錯誤代碼，如`[E_OFFLINE_MISSING]`、`[E_HASH_MISMATCH]`)；離線缺檔之字串(`[E_OFFLINE_MISSING] …`)只含檔名與固定說明，**不含路徑與sha256**(字串無結構欄位)；直接呼叫`ensureBins()`(`WHtml2docx.ensureBins`或`w-html2docx/src/ensureBins.mjs`)則reject帶`code`之Error。
 - 離線缺檔時之放置位置：`ensureBins()`之Error的`code`為`E_OFFLINE_MISSING`時，`err.missing[]`逐檔載明`name`、`sha256`、`size`、`cachePath`(應放入快取之完整路徑)、`mirrorPath`(有設鏡像時應放入鏡像之完整路徑，否則為`null`)、`url`等，**請自`cachePath`／`mirrorPath`讀取**；`WHtml2docx()`收到`[E_OFFLINE_MISSING]`字串時，於同環境呼叫`ensureBins()`即得。
 
 ```alias
