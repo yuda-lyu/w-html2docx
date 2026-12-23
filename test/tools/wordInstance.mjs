@@ -7,7 +7,7 @@ import { spawn, execFileSync } from 'child_process'
 //Word實例隔離測試之輔助(可移植: 不含本套件之轉檔呼叫, 調用Word之套件可原檔複製使用)
 //  驗證對象: 轉檔器須每次另開獨立之Word實例且只結束自己者, 不得借用他行程已開之Word(含使用者開啟者)並於轉完結束之
 //  COM用戶端以Windows PowerShell(powershell.exe)扮演: New-Object -ComObject即CoCreateInstance(另起實例, 同DispatchEx), GetActiveObject即舊寫法Dispatch之連上既有實例
-//  全部Word一律隱藏(不開可見視窗); 結束時只結束本測試新出現且經COM自動化啟動者(命令列含/Automation或-Embedding)
+//  全部Word一律隱藏(不開可見視窗); 結束時只結束本測試新出現且經COM自動化啟動者(命令列含/Automation)
 //  前提: Windows, Windows PowerShell 5.1(powershell.exe), Word 2016以後(登錄機碼Office\16.0), Node 18.2以後(server.closeAllConnections);
 //  須在測試閘(Word類, 全機一次一個)內執行: 「新出現之自動化Word」以本組開始時之WINWORD差集判定, 他人於期間另起者無法區分
 
@@ -22,11 +22,22 @@ function wordPids() {
 }
 
 
-//isAutomationWord, 是否為經COM自動化啟動之Word(命令列含/Automation或-Embedding); 使用者自行開啟者為否; 查不到(已結束)為否
+//markAutomation, 經COM自動化啟動之Word之命令列標記; 啟動者(CoCreateInstance)之命令列為「WINWORD.EXE /Automation -Embedding」
+//  why 不以單獨之-Embedding判定: 使用者把Word文件嵌在他程式(簡報、試算表、郵件等)內開啟編輯時, 命令列亦帶-Embedding而無/Automation, 據以結束即關掉使用者正在編輯之視窗
+let markAutomation = '/Automation'
+
+
+//isAutomationCmdline, 命令列是否為經COM自動化啟動之Word(不分大小寫; 空值為否)
+function isAutomationCmdline(cl) {
+    return String(cl ?? '').toLowerCase().includes(markAutomation.toLowerCase())
+}
+
+
+//isAutomationWord, 是否為經COM自動化啟動之Word(命令列含/Automation); 使用者自行開啟或嵌於他程式內開啟者為否; 查不到(已結束)為否
 function isAutomationWord(pid) {
     try {
         let cl = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}").CommandLine`], { encoding: 'utf8', windowsHide: true })
-        return /\/Automation|-Embedding/i.test(cl)
+        return isAutomationCmdline(cl)
     }
     catch (e) {
         return false
@@ -267,10 +278,18 @@ function startBorrower(fpStop, { text = 'unsaved text of the borrowing client' }
 }
 
 
-//startVisibleWordWatch, 監看可見之Word視窗: 每200ms列出全部WINWORD之可見頂層視窗, 每個新視窗印一行「VISIBLE <pid>|<類別>|<標題>」,
-//  屬自動化實例者(命令列含/Automation或-Embedding)隨即結束之並印「KILLED <pid>」(保護使用者桌面; 其後須以clearDisabledItems清停用項目);
-//  每輪印「TICK <n>」供呼叫端等到下一輪(事件同步); 就緒印READY; 短於一輪之閃現可能漏看
-async function startVisibleWordWatch(fpStop) {
+//startVisibleWordWatch, 監看可見之Word視窗: 每200ms列出全部WINWORD之可見頂層視窗, 每個新視窗印一行「VISIBLE <pid>|<類別>|<標題>」;
+//  同一視窗連續可見達killAfterMs(預設5秒; 連續＝相鄰兩輪皆見到, 輪詢卡頓時為近似)者印「STUCK <pid>|<類別>|<標題>」, 其屬自動化實例(命令列含/Automation)者隨即結束之並印「KILLED <pid>」
+//  (保護使用者桌面免於卡住之訊息框; 其後須以clearDisabledItems清停用項目);
+//  why: 原寫法見到可見視窗即結束實例, 會誤殺只閃現片刻之訊息框: Word於轉檔時偶發閃出可見之「Microsoft Word」訊息框(類別NUIDialog, 實測約14~223毫秒後自行消失, 轉檔照常完成),
+//    看門狗於輪詢相位恰看見它時, 正在轉檔之實例被結束: 轉檔器之錯誤為RPC失敗(0x800706BE)或Open.SaveAs之AttributeError、他行程連上者讀到0x800706BA, 與可見視窗無表面關聯
+//    (排程第955項; 重現中看門狗見到該訊息框之回合皆被結束而失敗, 未見到之回合皆成功)
+//  每輪印「TICK <n> <待判視窗數>」供呼叫端等到下一輪(事件同步); 待判視窗: 已見而尚未消失、亦未判為STUCK者;
+//    就緒印READY; 短於一輪之閃現可能漏看(輪詢相位決定看不看得到, 故閃現(Word主視窗除外)不可作為斷言之依據, 見visibleSince)
+async function startVisibleWordWatch(fpStop, { killAfterMs = 5000 } = {}) {
+    if (!Number.isInteger(killAfterMs) || killAfterMs <= 0) {
+        throw new Error('killAfterMs must be a positive integer')
+    }
     let script = [
         `$ProgressPreference = 'SilentlyContinue'`,
         `Add-Type @"`,
@@ -290,36 +309,51 @@ async function startVisibleWordWatch(fpStop) {
         `  }`,
         `}`,
         `"@`,
-        `$seen = @{}`,
+        `$seen = @{}`, //視窗代號 -> 首次看見之時刻(毫秒); 視窗消失即移除(代號可能被重用)
+        `$killed = @{}`,
+        `$killAfter = [long]$env:W_KILL_AFTER`,
         `[Console]::Out.WriteLine('READY')`,
         `for ($i = 0; $i -lt 18000; $i++) {`, //上限1小時(防懸置)
+        `  $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()`,
+        `  $cur = @{}`,
         `  $ps = @(Get-Process -Name WINWORD -ErrorAction SilentlyContinue)`,
         `  if ($ps.Count -gt 0) {`,
         `    $set = New-Object 'System.Collections.Generic.HashSet[uint32]'`,
         `    foreach ($x in $ps) { [void]$set.Add([uint32]$x.Id) }`,
         `    foreach ($v in [WordVisWatch]::List($set)) {`,
         `      $f = $v.Split('|')`,
-        `      if ($seen.ContainsKey($f[0])) { continue }`,
-        `      $seen[$f[0]] = 1`,
-        `      [Console]::Out.WriteLine('VISIBLE ' + $f[1] + '|' + $f[2] + '|' + $f[3])`,
-        `      $cl = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $f[1])).CommandLine`,
-        `      if ($cl -match '/Automation|-Embedding') { & taskkill.exe /F /T /PID $f[1] | Out-Null; [Console]::Out.WriteLine('KILLED ' + $f[1]) }`,
+        `      $cur[$f[0]] = 1`,
+        `      if (-not $seen.ContainsKey($f[0])) {`,
+        `        $seen[$f[0]] = $now`,
+        `        [Console]::Out.WriteLine('VISIBLE ' + $f[1] + '|' + $f[2] + '|' + $f[3])`,
+        `      } elseif ((($now - $seen[$f[0]]) -ge $killAfter) -and (-not $killed.ContainsKey($f[0]))) {`,
+        `        $killed[$f[0]] = 1`,
+        `        [Console]::Out.WriteLine('STUCK ' + $f[1] + '|' + $f[2] + '|' + $f[3])`,
+        `        $cl = (Get-CimInstance Win32_Process -Filter ('ProcessId=' + $f[1])).CommandLine`,
+        `        if ($cl -match '${markAutomation}') { & taskkill.exe /F /T /PID $f[1] | Out-Null; [Console]::Out.WriteLine('KILLED ' + $f[1]) }`,
+        `      }`,
         `    }`,
         `  }`,
-        `  [Console]::Out.WriteLine('TICK ' + $i)`,
+        `  $pend = 0`,
+        `  foreach ($k in @($seen.Keys)) { if (-not $cur.ContainsKey($k)) { $seen.Remove($k); $killed.Remove($k) } elseif (-not $killed.ContainsKey($k)) { $pend++ } }`,
+        `  [Console]::Out.WriteLine('TICK ' + $i + ' ' + $pend)`,
         `  if (Test-Path $env:W_STOP) { break }`,
         `  Start-Sleep -Milliseconds 200`,
         `}`,
         `[Console]::Out.WriteLine('END')`,
     ].join('\n')
-    let c = runPsClient(script, fpStop)
+    let c = runPsClient(script, fpStop, { W_KILL_AFTER: String(killAfterMs) })
     await c.waitLine(/^READY$/)
 
-    //visibleSince, 自第i行起之VISIBLE行; 先等其後再一輪(TICK)完成, 使呼叫當下已出現之視窗皆已列入
+    //visibleSince, 自第i行起之「不得出現」之可見視窗: Word主視窗(類別OpusApp)一出現即算(產品誤設Visible=True之徵狀),
+    //  其餘視窗(訊息框)須連續可見達killAfterMs(STUCK/KILLED, 即卡住等人按之對話框)才算; 閃現後自行消失之訊息框只留於VISIBLE行(診斷用), 不算
+    //  why: 閃現是否被200ms輪詢看到取決於輪詢相位, 以之斷言則通過與否隨機(排程第955項); 卡住與主視窗出現才是「不開可見視窗」(R-WORD-05)要擋之缺陷
+    //  先等其後再一輪(TICK)完成, 使呼叫當下已出現之視窗皆已列入; 再等到無待判視窗之一輪(已見之訊息框不是消失就是判為STUCK), 使閃現與卡住皆已定案
     let visibleSince = async (i) => {
         let { i: j } = await c.waitLine(/^TICK /, c.lines.length)
         await c.waitLine(/^TICK /, j + 1)
-        return c.lines.slice(i).filter((v) => /^(VISIBLE|KILLED)/.test(v))
+        await c.waitLine(/^TICK \d+ 0$/, j + 1, killAfterMs + 10000)
+        return c.lines.slice(i).filter((v) => /^(STUCK|KILLED)/.test(v) || /^VISIBLE \d+\|OpusApp\|/.test(v))
     }
     return { ...c, visibleSince }
 }
@@ -403,4 +437,4 @@ async function startHoldServer(png) {
 }
 
 
-export { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer }
+export { sleep, wordPids, isAutomationCmdline, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer }
