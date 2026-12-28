@@ -7,7 +7,7 @@ import { execSync } from 'child_process'
 import { buildFakePkg } from './tools/fakeHtml2docx.mjs'
 
 
-//WHtml2docx之入口檢測(規則R-INPUT-01~06, 見sgud/rule/rulebook.md): 全部以替身轉檔器(test/tools/fakeHtml2docx.mjs)驗證, 不需Word
+//WHtml2docx之入口檢測(規則R-INPUT-01~07)與輸出檔之寫出(規則R-OUT-01~05), 見sgud/rule/rulebook.md: 全部以替身轉檔器(test/tools/fakeHtml2docx.mjs)驗證, 不需Word
 //  替身經真實流程(ensureBins校驗取得, 實際起行程), 記錄收到之JSON; 「不啟動轉檔器」以runs.log無紀錄斷言, 「不毀輸入」以位元組雜湊斷言
 //  替身預設不覆寫既有檔, 且只寫於夾具資料夾之內, 故入口檢測被拿掉之變異亦不致毀損repo內檔案(套件內建模板src/tmp.docx仍以雜湊斷言);
 //  R-INPUT-02之案另設W_FAKE_OVERWRITE=1使替身覆寫夾具內之既存檔, 入口檢測失效時輸入檔確實被毀, 雜湊斷言才有鑑別力
@@ -82,6 +82,58 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             rejected = true
         }
         return { r, e, rejected }
+    }
+
+    //asRealPath, 於fun執行期間令realpathSync.native對kp各鍵(路徑)回報所指之值(字串為實際位置, null為取不到), 與asFileLink合用以模擬檔案連結之目標
+    async function asRealPath(kp, fun) {
+        let map = new Map(Object.keys(kp).map((k) => [path.resolve(k).toLowerCase(), kp[k]]))
+        let org = fs.realpathSync.native
+        fs.realpathSync.native = function(p, ...args) {
+            let k = path.resolve(String(p)).toLowerCase()
+            if (map.has(k)) {
+                if (map.get(k) === null) {
+                    throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+                }
+                return map.get(k)
+            }
+            return org.call(this, p, ...args)
+        }
+        try {
+            return await fun()
+        }
+        finally {
+            fs.realpathSync.native = org
+        }
+    }
+
+    //withEnv, 於fun執行期間設定環境變數(值為undefined者為移除), 其後還原
+    async function withEnv(env, fun) {
+        let bk = {}
+        let set = (kp) => {
+            for (let k of Object.keys(kp)) {
+                if (kp[k] === undefined) {
+                    delete process.env[k]
+                }
+                else {
+                    process.env[k] = kp[k]
+                }
+            }
+        }
+        for (let k of Object.keys(env)) {
+            bk[k] = process.env[k]
+        }
+        set(env)
+        try {
+            return await fun()
+        }
+        finally {
+            set(bk)
+        }
+    }
+
+    //isTempOf, 轉檔器收到之fpTmp是否為fpFinal同一資料夾(寫法亦同)之專屬暫存檔名(R-OUT-01)
+    function isTempOf(fpTmp, fpFinal) {
+        return path.dirname(fpTmp) === path.dirname(fpFinal) && /^wh2d-[0-9A-Za-z]{10}\.docx$/.test(path.basename(fpTmp))
     }
 
     //okRun, 以合法輸出路徑呼叫並回傳轉檔器收到之JSON(須成功且只啟動一次)
@@ -260,8 +312,9 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
             let runs = fk.runs()
             assert.ok(runs.length === 1, 'the converter should be started once')
-            assert.strict.deepEqual(path.join(fdW, 'out2', 'sub dir', '輸出 檔.docx'), runs[0].fpOut)
-            assert.strict.deepEqual(true, fs.existsSync(runs[0].fpOut))
+            let fpAbs = path.join(fdW, 'out2', 'sub dir', '輸出 檔.docx')
+            assert.strict.deepEqual(true, isTempOf(runs[0].fpOut, fpAbs))
+            assert.strict.deepEqual(true, fs.existsSync(fpAbs))
         })
 
         it('R-INPUT-01 以\\\\?\\起首之磁碟寫法(長路徑寫法)為合法之檔案路徑: 入口不拒收, 轉檔器被啟動(替身之.NET Framework不收此寫法而自行失敗, 與入口檢測無關)', async function() {
@@ -269,7 +322,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             let c = await call(fpHtml, fpLong)
             assert.ok(c.rejected === false || (typeof c.e === 'string' && c.e.startsWith('invalid fpOutDocx') === false), 'should not be rejected by the entry check')
             assert.strict.deepEqual(1, fk.runs().length)
-            assert.strict.deepEqual(fpLong, fk.runs()[0].fpOut)
+            assert.strict.deepEqual(true, isTempOf(fk.runs()[0].fpOut, fpLong))
         })
 
     })
@@ -538,10 +591,11 @@ describe('WHtml2docx entry checks (fake converter)', function() {
 
         it('合法輸入之轉檔器輸入不變: 欄位, 預設值與絕對路徑(opt未給)', async function() {
             let o = await okRun(undefined)
+            assert.strict.deepEqual(true, isTempOf(o.fpOut, path.join(fdW, 'out', `o${seq}.docx`)))
             assert.strict.deepEqual({
                 fpInSrc: fpHtml,
                 fpInTemp: fpBuiltin,
-                fpOut: path.join(fdW, 'out', `o${seq}.docx`),
+                fpOut: o.fpOut,
                 fontFamilies: ['標楷體', 'Times New Roman'],
                 imgRatioWidthMax: 1,
                 imgRatioHeightMax: 1,
@@ -823,7 +877,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             let jn = mkJunction(fdReal, path.join(fdW, 'jn-out'))
             let c = await call(fpHtml, path.join(jn, 'a.docx'))
             assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
-            assert.strict.deepEqual(path.join(jn, 'a.docx'), fk.runs()[0].fpOut)
+            assert.strict.deepEqual(true, isTempOf(fk.runs()[0].fpOut, path.join(jn, 'a.docx')))
             assert.strict.deepEqual(true, fs.existsSync(path.join(fdReal, 'a.docx')))
             let c2 = await call(fpHtml, path.join(jn, 'sub', 'b.docx'))
             assert.ok(c2.rejected === false && c2.r === 'ok', 'should resolve ok')
@@ -874,7 +928,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             let jn = path.join(fdW, 'race-jn')
             let org = fs.mkdirSync
             fs.mkdirSync = function(p, ...args) {
-                if (typeof p === 'string' && path.resolve(p) === jn) {
+                if (typeof p === 'string' && path.resolve(p) === jn && !fs.existsSync(jn)) { //只於首次建立之際由他方建成, 其後(就位前確認上層資料夾)為真的mkdirSync
                     mkJunction(fdReal, jn)
                     return undefined
                 }
@@ -957,38 +1011,255 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             assert.strict.deepEqual(true, fs.existsSync(fdReal) && fs.existsSync(fpHtml))
         })
 
-        it('R-INPUT-07 輸出須非空: 空檔(轉檔器未寫出)判未產出, 1位元組即為非空; 輸出經檔案連結(模擬)到達且由轉檔器寫出者判已產出', async function() {
-            let fdOut = path.join(fdW, 'out7')
-            fs.mkdirSync(fdOut, { recursive: true })
-            let fpEmpty = path.join(fdOut, 'empty.docx')
-            fs.writeFileSync(fpEmpty, '')
-            let c = await call(fpHtml, fpEmpty)
-            assert.ok(c.rejected === true && c.e === 'fpOutDocx was not generated', 'an empty output should be rejected')
-            assert.strict.deepEqual(1, fk.runs().length)
+    })
 
-            let fpOne = path.join(fdOut, 'one.docx')
-            fs.writeFileSync(fpOne, 'x')
-            let c1 = await call(fpHtml, fpOne)
+    describe('R-OUT 輸出檔之寫出與就位', function() {
+
+        let msgNone = 'fpOutDocx was not generated'
+        let msgWrite = 'can not write fpOutDocx'
+        let kOut = 0
+
+        //newFd, 各案專用之輸出資料夾(列出其內容即知有無殘留之暫存檔)
+        function newFd() {
+            let fd = path.join(fdW, `rout${++kOut}`)
+            fs.mkdirSync(fd, { recursive: true })
+            return fd
+        }
+
+        it('R-OUT-01 轉檔器收到者為輸出資料夾內之專屬暫存檔名(副檔名恆為.docx, 每次不同), 成功後輸出位置為本次產出, 資料夾內沒有其他檔案', async function() {
+            let fd = newFd()
+            let names = ['a.docx', 'b.doc', 'noext', '含 空白.docx']
+            for (let fn of names) {
+                let c = await call(fpHtml, path.join(fd, fn))
+                assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+                assert.strict.equal(fs.readFileSync(path.join(fd, fn), 'utf8'), 'FAKE DOCX')
+            }
+            let outs = fk.runs().map((v) => v.fpOut)
+            assert.strict.equal(outs.length, names.length)
+            assert.ok(outs.every((v, i) => isTempOf(v, path.join(fd, names[i]))), 'the converter should get a temp name in the same folder')
+            assert.strict.equal(new Set(outs).size, names.length)
+            assert.strict.deepEqual(fs.readdirSync(fd).sort(), [...names].sort())
+        })
+
+        it('R-OUT-01 輸出檔已存在: 轉檔成功時以本次產出取代(1位元組即為非空)', async function() {
+            let fd = newFd()
+            let fpOut = path.join(fd, 'x.docx')
+            fs.writeFileSync(fpOut, 'OLD')
+            let c = await call(fpHtml, fpOut)
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'FAKE DOCX')
+            let c1 = await withEnv({ W_FAKE_MODE: 'one' }, () => call(fpHtml, fpOut))
             assert.ok(c1.rejected === false && c1.r === 'ok', 'a 1-byte output counts as non-empty')
+            assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'x')
+            assert.strict.deepEqual(fs.readdirSync(fd), ['x.docx'])
+        })
 
-            //替身覆寫既存檔, 故輸出內容確為本次所寫(起始為空檔)
-            let fpLinked = path.join(fdOut, 'linked.docx')
-            fs.writeFileSync(fpLinked, '')
-            let bk = process.env.W_FAKE_OVERWRITE
-            process.env.W_FAKE_OVERWRITE = '1'
+        for (let [mode, name, chk] of [
+            ['none', '離開碼0而未寫檔', (e) => e === 'fpOutDocx was not generated'],
+            ['empty', '離開碼0而寫出空檔', (e) => e === 'fpOutDocx was not generated'],
+            ['partial', '寫出一部分後以離開碼1結束', (e) => e.startsWith('code[1]') && e.includes('stopped halfway')],
+        ]) {
+            it(`R-OUT-01 轉檔器${name}: reject, 已存在之輸出檔內容不變, 原無輸出檔者仍無, 不留暫存檔`, async function() {
+                let fd = newFd()
+                let fpOld = path.join(fd, 'old.docx')
+                fs.writeFileSync(fpOld, 'OLD')
+                await withEnv({ W_FAKE_MODE: mode }, async () => {
+                    for (let fn of ['old.docx', 'new.docx']) {
+                        let c = await call(fpHtml, path.join(fd, fn))
+                        assert.ok(c.rejected === true && typeof c.e === 'string' && chk(c.e), `should reject with the expected text: ${c.r} ${c.e}`)
+                    }
+                })
+                assert.strict.equal(fk.runs().length, 2)
+                assert.strict.equal(fs.readFileSync(fpOld, 'utf8'), 'OLD')
+                assert.strict.deepEqual(fs.readdirSync(fd), ['old.docx'])
+            })
+        }
+
+        it('R-OUT-01 逾時而轉檔器被結束: reject, 已存在之輸出檔內容不變, 已寫出一部分之暫存檔清掉', async function() {
+            let fd = newFd()
+            let fpOld = path.join(fd, 'old.docx')
+            fs.writeFileSync(fpOld, 'OLD')
+
+            //seen, 逾時前確曾出現之暫存檔內容(前提: 替身已寫出一部分)
+            let seen = new Set()
+            let t = setInterval(() => {
+                for (let fn of fs.readdirSync(fd).filter((v) => v !== 'old.docx')) {
+                    try {
+                        seen.add(fs.readFileSync(path.join(fd, fn), 'utf8'))
+                    }
+                    catch (err) {}
+                }
+            }, 50)
+            let c = null
             try {
-                let c2 = await asFileLink([fpLinked], () => call(fpHtml, fpLinked))
-                assert.ok(c2.rejected === false && c2.r === 'ok', 'a non-empty output reached by a link should be accepted')
+                c = await withEnv({ W_FAKE_MODE: 'slow' }, () => call(fpHtml, fpOld, { timeout: 6000 }))
             }
             finally {
-                if (bk === undefined) {
-                    delete process.env.W_FAKE_OVERWRITE
-                }
-                else {
-                    process.env.W_FAKE_OVERWRITE = bk
-                }
+                clearInterval(t)
             }
-            assert.strict.deepEqual('FAKE DOCX', fs.readFileSync(fpLinked, 'utf8'))
+            assert.ok(c.rejected === true && c.e !== msgNone && c.e !== msgWrite, 'should reject with the timeout text')
+            assert.ok(seen.has('PART'), 'the converter should have written a part before the timeout')
+            assert.strict.equal(fs.readFileSync(fpOld, 'utf8'), 'OLD')
+            assert.strict.deepEqual(fs.readdirSync(fd), ['old.docx'])
+        })
+
+        it('R-OUT-02 輸出檔無法取代(正被開著, 唯讀): 以固定字串reject而不含路徑, 輸出檔內容不變, 不留暫存檔; 解除後同一呼叫成功', async function() {
+            let fd = newFd()
+            let fpOut = path.join(fd, 'busy.docx')
+            fs.writeFileSync(fpOut, 'OLD')
+
+            let h = fs.openSync(fpOut, 'r')
+            let c = null
+            try {
+                c = await call(fpHtml, fpOut)
+            }
+            finally {
+                fs.closeSync(h)
+            }
+            assert.ok(c.rejected === true && c.e === msgWrite, 'should reject with the fixed text while the output is open')
+            assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'OLD')
+
+            fs.chmodSync(fpOut, 0o444)
+            try {
+                c = await call(fpHtml, fpOut)
+            }
+            finally {
+                fs.chmodSync(fpOut, 0o666)
+            }
+            assert.ok(c.rejected === true && c.e === msgWrite, 'should reject with the fixed text while the output is read-only')
+            assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'OLD')
+            assert.strict.deepEqual(fs.readdirSync(fd), ['busy.docx'])
+
+            let c2 = await call(fpHtml, fpOut)
+            assert.ok(c2.rejected === false && c2.r === 'ok', 'should resolve ok after the output is released')
+            assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'FAKE DOCX')
+        })
+
+        it('R-OUT-02 就位時輸出檔暫時被占用: 重試後成功', async function() {
+            let fd = newFd()
+            let fpOut = path.join(fd, 'x.docx')
+            fs.writeFileSync(fpOut, 'OLD')
+            let n = 0
+            let org = fs.renameSync
+            fs.renameSync = function(a, b, ...args) {
+                if (path.resolve(String(b)) === fpOut) {
+                    n += 1
+                    if (n <= 2) {
+                        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+                    }
+                }
+                return org.call(this, a, b, ...args)
+            }
+            let c = null
+            try {
+                c = await call(fpHtml, fpOut)
+            }
+            finally {
+                fs.renameSync = org
+            }
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.equal(n, 3)
+            assert.strict.equal(fs.readFileSync(fpOut, 'utf8'), 'FAKE DOCX')
+            assert.strict.deepEqual(fs.readdirSync(fd), ['x.docx'])
+        })
+
+        it('R-OUT-03 輸出位置為檔案連結(模擬): 暫存檔與產出皆落於連結目標之資料夾, 連結處不變; 取不到目標者以固定字串reject且兩處皆不變', async function() {
+            let fdLink = newFd()
+            let fdReal = newFd()
+            let fpLink = path.join(fdLink, 'linked.docx')
+            let fpReal = path.join(fdReal, 'real.docx')
+            fs.writeFileSync(fpLink, 'LINK')
+            fs.writeFileSync(fpReal, 'OLD')
+
+            let c = await asFileLink([fpLink], () => asRealPath({ [fpLink]: fpReal }, () => call(fpHtml, fpLink)))
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.ok(isTempOf(fk.runs()[0].fpOut, fpReal), 'the temp file should be beside the link target')
+            assert.strict.equal(fs.readFileSync(fpReal, 'utf8'), 'FAKE DOCX')
+
+            fs.writeFileSync(fpReal, 'OLD')
+            let c2 = await asFileLink([fpLink], () => asRealPath({ [fpLink]: null }, () => call(fpHtml, fpLink)))
+            assert.ok(c2.rejected === true && c2.e === msgWrite, 'should reject with the fixed text')
+            assert.strict.equal(fs.readFileSync(fpReal, 'utf8'), 'OLD')
+
+            assert.strict.equal(fs.readFileSync(fpLink, 'utf8'), 'LINK')
+            assert.strict.deepEqual([fs.readdirSync(fdLink), fs.readdirSync(fdReal)], [['linked.docx'], ['real.docx']])
+        })
+
+        it('R-OUT-03 輸出位置為實際之檔案符號連結: 產出寫入其目標, 連結保留(無建立權限時略過)', async function() {
+            let fdLink = newFd()
+            let fpReal = path.join(newFd(), 'real.docx')
+            let fpLink = path.join(fdLink, 'linked.docx')
+            fs.writeFileSync(fpReal, 'OLD')
+            try {
+                fs.symlinkSync(fpReal, fpLink, 'file')
+            }
+            catch (err) {
+                if (err.code !== 'EPERM') {
+                    throw err
+                }
+                console.log('      (skip) no privilege to create a file symlink')
+                this.skip()
+            }
+            let c = await call(fpHtml, fpLink)
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.equal(fs.lstatSync(fpLink).isSymbolicLink(), true)
+            assert.strict.equal(fs.readFileSync(fpReal, 'utf8'), 'FAKE DOCX')
+        })
+
+        it('R-OUT-03 輸出資料夾為junction而輸出檔已存在: 轉檔器收到之暫存檔沿用所給之資料夾寫法(不換算為實際路徑), 已存在之輸出檔被取代', async function() {
+            let fdReal = newFd()
+            let jn = path.join(newFd(), 'jn')
+            mkJunction(fdReal, jn)
+            fs.writeFileSync(path.join(fdReal, 'x.docx'), 'OLD')
+            let fpOut = path.join(jn, 'x.docx')
+            let c = await call(fpHtml, fpOut)
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.ok(isTempOf(fk.runs()[0].fpOut, fpOut), 'the temp file should be in the folder as given')
+            assert.strict.equal(fs.readFileSync(path.join(fdReal, 'x.docx'), 'utf8'), 'FAKE DOCX')
+            assert.strict.deepEqual(fs.readdirSync(fdReal), ['x.docx'])
+            dropLink(jn)
+        })
+
+        it('R-OUT-03 輸出檔有另一硬連結: 只取代輸出位置, 另一硬連結維持舊內容', async function() {
+            let fd = newFd()
+            let fpOut = path.join(fd, 'a.docx')
+            let fpOther = path.join(fd, 'b.docx')
+            fs.writeFileSync(fpOut, 'OLD')
+            fs.linkSync(fpOut, fpOther)
+            let c = await call(fpHtml, fpOut)
+            assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
+            assert.strict.deepEqual([fs.readFileSync(fpOut, 'utf8'), fs.readFileSync(fpOther, 'utf8')], ['FAKE DOCX', 'OLD'])
+        })
+
+        it('R-OUT-04 同一輸出路徑之並行呼叫: 各寫各的暫存檔而皆成功, 輸出檔為最後完成之呼叫之完整產出, 不留暫存檔', async function() {
+            let fd = newFd()
+            let fpOut = path.join(fd, 'same.docx')
+            let done = []
+            let cs = await withEnv({ W_FAKE_ECHO: '1' }, () => Promise.all([1, 2, 3, 4].map(async (i) => {
+                let fpIn = path.join(fdW, `same${i}.html`)
+                let text = `<p>${String(i).repeat(1000 * i)}</p>`
+                fs.writeFileSync(fpIn, text)
+                let c = await call(fpIn, fpOut)
+                done.push(text)
+                return c
+            })))
+            assert.ok(cs.every((c) => c.rejected === false && c.r === 'ok'), 'every call should resolve ok')
+            let outs = fk.runs().map((v) => v.fpOut)
+            assert.strict.equal(new Set(outs).size, 4)
+            assert.ok(outs.every((v) => isTempOf(v, fpOut)), 'every call should get its own temp name')
+            assert.ok(fs.readFileSync(fpOut, 'utf8') === done[3], 'the output should be the complete product of the last finished call')
+            assert.strict.deepEqual(fs.readdirSync(fd), ['same.docx'])
+        })
+
+        it('R-OUT-05 輸出資料夾於取得轉檔器之後才建立: 取不到轉檔器者不留下新資料夾; 轉檔失敗者資料夾保留', async function() {
+            let fdNew = path.join(fdW, 'rout-new')
+            let c = await withEnv({ W_BIN_MIRROR: undefined, W_BIN_CACHE: path.join(fdW, 'cache-none') }, () => call(fpHtml, path.join(fdNew, 'sub', 'x.docx')))
+            assert.ok(c.rejected === true && c.e.startsWith('[E_OFFLINE_MISSING]'), 'should reject since the converter is missing')
+            assert.strict.equal(fs.existsSync(fdNew), false)
+
+            let c2 = await withEnv({ W_FAKE_MODE: 'none' }, () => call(fpHtml, path.join(fdNew, 'sub', 'x.docx')))
+            assert.ok(c2.rejected === true && c2.e === msgNone, 'should reject since nothing is written')
+            assert.strict.deepEqual(fs.readdirSync(path.join(fdNew, 'sub')), [])
         })
 
     })

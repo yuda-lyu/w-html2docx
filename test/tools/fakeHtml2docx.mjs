@@ -7,10 +7,13 @@ import { spawnSync } from 'child_process'
 //替身轉檔器(測試用, 不需Word): 以Windows內建之.NET Framework C#編譯器產生一支htmlToDocx.exe替身, 配合模擬安裝夾(只含src/*.mjs, bin/manifest.json, package.json;
 //  清單之sha256與大小改為替身者)與本機鏡像, 使WHtml2docx()走完整之真實流程(經ensureBins校驗取得執行檔, 實際起行程), 用於驗入口檢測與交給轉檔器之值
 //  行為: 單一引數為base64之JSON(欄位同srcPython/htmlToDocx.py之入口: fpInSrc, fpInTemp, fpOut, fontFamilies, imgRatioWidthMax, imgRatioHeightMax, imgHeightReserveLines, saveRetryCount, saveRetryInterval),
-//  收到之JSON原文附加於runs.log(一行一次); 輸出檔fpOut預設「不存在時才」寫出(內容'FAKE DOCX'), 已存在者不動, 且只寫於夾具資料夾(runs.log所在之fdRoot)之內
+//  收到之JSON原文附加於runs.log(一行一次; 多個替身並行時該檔可能正被另一個寫入, 遇占用即重試); 輸出檔fpOut預設「不存在時才」寫出(內容'FAKE DOCX'), 已存在者不動, 且只寫於夾具資料夾(runs.log所在之fdRoot)之內
 //  (替身不得寫到夾具之外: 入口檢測被拿掉之變異與修前版亦不致毀損repo內檔案或在工作目錄留下雜檔),
 //  環境變數W_FAKE_OVERWRITE=1時已存在之輸出檔亦覆寫(仍只限夾具之內): 供「輸出不得毀輸入」之案使入口檢測失效時輸入檔確實被毀, 使位元組雜湊之斷言有鑑別力,
-//  stdout印'success'(寫出於夾具外者印'error: outside the fixture folder'), 離開碼恆0
+//  stdout印'success'(寫出於夾具外者印'error: outside the fixture folder'), 離開碼0
+//  環境變數W_FAKE_MODE扮演轉檔器之各種結束方式(R-OUT-01、R-OUT-02之案), 未給即上述行為; 皆仍只寫於夾具之內:
+//    none: 不寫檔, 印error而離開碼0(舊版轉檔器之失敗形態); empty: 寫出空檔而印success; one: 寫出1位元組而印success; partial: 寫出一部分後印error而離開碼1; slow: 寫出一部分後不結束(供逾時之案)
+//  環境變數W_FAKE_ECHO=1時輸出檔內容改為來源html之內容(供辨識就位者為哪一次呼叫之產出)
 //  環境變數W_HTML2DOCX_TEST_SRC: 模擬安裝夾之src/*.mjs取自此資料夾(預設工作目錄之src); 供修前紅與新舊對拍時指向改前之src副本
 let csSource = `
 using System;
@@ -24,12 +27,23 @@ class FakeHtml2docx {
         try {
             if (args.Length != 1) { Console.WriteLine("error: invalid length of argv"); return 0; }
             string json = Encoding.UTF8.GetString(Convert.FromBase64String(args[0]));
-            File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "runs.log"), json + "\\n", new UTF8Encoding(false));
+            for (int i = 0; ; i++) {
+                try { File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..", "runs.log"), json + "\\n", new UTF8Encoding(false)); break; }
+                catch (IOException) { if (i >= 500) { throw; } System.Threading.Thread.Sleep(10); }
+            }
             var o = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(json);
             string fpOut = (string)o["fpOut"];
             string root = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", "..", "..")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             if (!Path.GetFullPath(fpOut).StartsWith(root, StringComparison.OrdinalIgnoreCase)) { Console.WriteLine("error: outside the fixture folder"); return 0; }
-            if (!File.Exists(fpOut) || Environment.GetEnvironmentVariable("W_FAKE_OVERWRITE") == "1") { File.WriteAllText(fpOut, "FAKE DOCX", new UTF8Encoding(false)); }
+            string mode = Environment.GetEnvironmentVariable("W_FAKE_MODE") ?? "";
+            if (mode == "none") { Console.WriteLine("error: nothing is written"); return 0; }
+            string text = Environment.GetEnvironmentVariable("W_FAKE_ECHO") == "1" ? File.ReadAllText((string)o["fpInSrc"], new UTF8Encoding(false)) : "FAKE DOCX";
+            if (mode == "empty") { text = ""; }
+            if (mode == "one") { text = "x"; }
+            if (mode == "partial" || mode == "slow") { text = "PART"; }
+            if (!File.Exists(fpOut) || Environment.GetEnvironmentVariable("W_FAKE_OVERWRITE") == "1") { File.WriteAllText(fpOut, text, new UTF8Encoding(false)); }
+            if (mode == "partial") { Console.WriteLine("error: stopped halfway"); return 1; }
+            if (mode == "slow") { System.Threading.Thread.Sleep(20000); }
             Console.WriteLine("success");
         }
         catch (Exception ex) {

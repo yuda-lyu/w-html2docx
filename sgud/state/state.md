@@ -2,7 +2,17 @@
 
 本檔記載當前已開發功能之最新狀態(只記現況,過程寫入`sgud/exp/experience.md`),與`sgud/rule/rulebook.md`(藍圖)比對即知尚未做到者.接續工作時先讀本檔.
 
-最近更新:2026-12-18(hd1325:連結之跟隨、失敗訊息不回顯路徑、改用 wsemi 之檢測函數).`package.json`之`version`為`1.0.104`(本輪未動);`dependencies.wsemi`為`^1.9.116`(本輪未動),`devDependencies.w-package-tools`為`^1.1.41`.本輪之程式與測試尚未提交,由主控提交.
+最近更新:2026-12-29(hx1761:輸出檔先寫為暫存檔再就位).`package.json`之`version`為`1.0.112`,`dependencies.wsemi`為`^1.9.129`,`devDependencies.w-package-tools`為`^1.1.46`(本輪皆未動).本輪之程式、測試與文件尚未提交,由主控提交.
+
+## 輸出檔之寫出與就位(規則 R-OUT-01~05)
+
+| 項目 | 現況 | 規則 | 測試 |
+| --- | --- | --- | --- |
+| 暫存檔 | 轉檔器寫至輸出資料夾內之`wh2d-<10字元>.docx`,確認非空才就位;任何失敗皆不動原有之輸出檔並清掉暫存檔 | R-OUT-01 | `api-inputChecks`〈R-OUT-01〉 |
+| 就位 | `fsRenameFileSafe`(overwrite);被占用者重試後仍失敗,reject`can not write fpOutDocx` | R-OUT-02 | 〈R-OUT-02〉 |
+| 連結 | 檔案連結取代其目標;junction 沿用所給寫法;其他硬連結維持舊內容 | R-OUT-03 | 〈R-OUT-03〉(實際符號連結案於本機無建立權限而略過) |
+| 並行同一輸出 | 以最後就位者為準,不加鎖 | R-OUT-04 | 〈R-OUT-04〉 |
+| 輸出資料夾 | 取得轉檔器之後才建立;轉檔失敗不刪除 | R-OUT-05 | 〈R-OUT-05〉 |
 
 ## 入口檢測(規則 R-INPUT-01~07,hd951、hd1325)
 
@@ -10,12 +20,12 @@
 | --- | --- | --- | --- |
 | 輸出路徑形式 | `src/chkInput.mjs`之`chkOutFp`轉呼叫 wsemi`fsChkFileTarget`(含既存資料夾、懸空連結、上層非資料夾、具名管道/伺服器或分享根之 UNC、檔名過長之拒收),一律固定字串 reject,不回顯傳入之值 | R-INPUT-01 | `api-inputChecks`〈R-INPUT-01〉 |
 | 輸出不得毀輸入 | `chkOutTarget`:路徑字串層(`isPathInside` includeSelf,`path.toNamespacedPath` 正規化)與檔案身分層(wsemi`fsIsSameFile`,涵蓋硬連結,junction,UNC 管理分享,8.3 短名)皆拒;輸入含`fpInHtml`與模板(`opt.fpInTemp`或內建`src/tmp.docx`).改前輸出即模板時模板被覆寫(R-WORD-04 之例外已改為入口拒收) | R-INPUT-02 | `api-inputChecks`〈R-INPUT-02〉;`WHtml2docx.test`⑤,⑤b |
-| 連結與失敗訊息 | `fpInHtml`/`fpInTemp`/內建模板/輸出資料夾/產出之存在判定皆跟隨連結(懸空拒收),產出須非空;四則失敗訊息(兩個「不存在」、`can not create folder`、`was not generated`)為固定字串不含路徑;取不到執行檔之字串用`err.rejectText` | R-INPUT-07 | `api-inputChecks`〈R-INPUT-07 *〉、〈R-INPUT-05 isarr〉;`WHtml2docx.test`兩案 |
+| 連結與失敗訊息 | `fpInHtml`/`fpInTemp`/內建模板/輸出資料夾之存在判定皆跟隨連結(懸空拒收);五則失敗訊息(兩個「不存在」、`can not create folder`、`was not generated`、`can not write`)為固定字串不含路徑;取不到執行檔之字串用`err.rejectText` | R-INPUT-07 | `api-inputChecks`〈R-INPUT-07 *〉、〈R-INPUT-05 isarr〉;`WHtml2docx.test`兩案 |
 | 比例與數值鍵 | `imgRatioWidthMax`/`imgRatioHeightMax`以`rd.num(k,1,{gt:0,max:1})`,`imgHeightReserveLines`/`saveRetryCount`以`rd.int(k,null,{min:0})`,`saveRetryInterval`以`rd.num(k,null,{min:0})`;無效取預設,不拋錯 | R-INPUT-03,04 | 同上 |
 | 字型清單 | `fontFamilies`逐元素`isestr`,任一不合整個取預設;檢測當下取副本 | R-INPUT-05 | 同上 |
 | opt 讀取 | `getOptReader`:非一般物件各鍵視為未給,只讀自有屬性,每鍵一次,存取器拋錯視為未給 | R-INPUT-06 | 同上 |
 | D 類保留 | H1,H6,H10,H11(使用者裁定保留現行寫法) | R-INPUT-07 | — |
-| 測試替身 | `test/tools/fakeHtml2docx.mjs`以.NET Framework 內建`csc.exe`編譯替身轉檔器(不需 Word):記錄收到之 JSON,**只在夾具資料夾內寫檔**(寫到夾具外者印`error: outside the fixture folder`),預設不覆寫既有檔;`W_FAKE_OVERWRITE=1`時於夾具內覆寫既有檔(R-INPUT-02 之案啟用,使「輸入未被毀」之雜湊斷言有鑑別力) | R-INPUT-01~06 | 同上 |
+| 測試替身 | `test/tools/fakeHtml2docx.mjs`以.NET Framework 內建`csc.exe`編譯替身轉檔器(不需 Word):記錄收到之 JSON,**只在夾具資料夾內寫檔**(寫到夾具外者印`error: outside the fixture folder`),預設不覆寫既有檔;`W_FAKE_OVERWRITE=1`時於夾具內覆寫既有檔(R-INPUT-02 之案啟用,使「輸入未被毀」之雜湊斷言有鑑別力);`W_FAKE_MODE`、`W_FAKE_ECHO`供 R-OUT 之案 | R-INPUT-01~06,R-OUT-01~05 | 同上 |
 
 ## Word 實例(規則 R-WORD-01~06)
 
@@ -25,7 +35,7 @@
 | 收尾 | `closeOwnWord`:只關本行程之文件;`countOtherDocs`以物件身分盤點他人文件(含受保護檢視);有他人文件或無法判定時不 Quit;`Visible`/`DisplayAlerts`已移入`try` | R-WORD-02,03 | ③④ |
 | 開檔 | 模板與來源唯讀開啟;`fpOut`即該輸入檔時可寫開啟(`isSamePath`;轉檔器本身行為未改,但`WHtml2docx`入口自 hd951 起已拒收輸出即輸入,見 R-INPUT-02,故此路徑只在直接執行轉檔器時可達) | R-WORD-04 | ②(同時,錯開 1.5 秒,交錯),⑤ |
 | 另存 | `saveAs2WithRetry`(h439):只對 scode `-2146823132`(兩個 Word 實例同時另存至同一資料夾之衝突)於同一份文件重試,預設 5 次,基準 300 毫秒乘[1,2)隨機倍率;用盡或他種錯誤拋出原例外(fail-closed).`WHtml2docx`之`opt.saveRetryCount`,`opt.saveRetryInterval`傳至轉檔器 | R-WORD-06 | ⑥⑦⑧⑨,〈save retry〉5 案 |
-| 執行檔 | `bin/htmlToDocx.exe`為 h439 重建者(含另存重試;sha256`93151395ab40dba2f2bfbf274141695b8e93e395dd640fef0657ffcdbe0fbf77`,9521895 位元組),**待主控提交**;前版`8bc802a9fb57…`(9521857,hd408 之 Word 實例隔離,提交`f0a400e`) | R-EXE-01 | 模擬夾全套 |
+| 執行檔 | `bin/htmlToDocx.exe`為 h439 重建者(含另存重試;sha256`93151395ab40dba2f2bfbf274141695b8e93e395dd640fef0657ffcdbe0fbf77`,9521895 位元組),提交`b899f0a`;前版`8bc802a9fb57…`(9521857,hd408 之 Word 實例隔離,提交`f0a400e`) | R-EXE-01 | 模擬夾全套 |
 | 驗證法 | `test/tools/wordInstance.mjs`(可移植輔助,含可見視窗監看,`denyCreateIn`)+`WHtml2docx.test`〈Word instance isolation〉10 案+〈save retry〉5 案(`test/tools/saveRetryProbe.py`,`saveRaceProbe.py`) | — | 修前 exe 紅,新 exe 綠 |
 
 ## 圖片內嵌(規則 R-IMG-01~05,R-EXE-01)
@@ -42,14 +52,16 @@
 
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
-| 執行檔存放 | `bin/htmlToDocx.exe`為 h439 重建者(另存重試;sha256`93151395ab40dba2…`,9521895 位元組),待主控提交;前版`8bc802a9fb57…`(9521857,hd408 Word 實例隔離,提交`f0a400e`);更前版`b9d244e2ef64…`(9520499,圖片內嵌,提交`c9e7ea3`);`src/htmlToDocx.exe`保留舊版(舊版自主幹下載,不入 npm 包,不更新,sha256`9c763ac5…`) | R-BIN-05 | `unit-binManifest` |
-| 清單 | `bin/manifest.json`,pinned,commit`f0a400e1b362ad2da2073a5f045330201db0d6d7`,1 檔(sha256`8bc802a9fb57…`,9521857)——**與`bin/htmlToDocx.exe`現不一致**(兩段式第一段:執行檔先提交,清單由主控以`genBinManifest --commit <新提交>`重產) | R-BIN-02 | `unit-binManifest`(T2) |
+| 執行檔存放 | `bin/htmlToDocx.exe`為 h439 重建者(另存重試;sha256`93151395ab40dba2…`,9521895 位元組),提交`b899f0a`;前版`8bc802a9fb57…`(9521857,hd408 Word 實例隔離,提交`f0a400e`);更前版`b9d244e2ef64…`(9520499,圖片內嵌,提交`c9e7ea3`);`src/htmlToDocx.exe`保留舊版(舊版自主幹下載,不入 npm 包,不更新,sha256`9c763ac5…`) | R-BIN-05 | `unit-binManifest` |
+| 清單 | `bin/manifest.json`,pinned,commit`b899f0a16d12b0767d2aa4e33516a73378ee1b9a`,1 檔(sha256`93151395ab40…`,9521895),與`bin/htmlToDocx.exe`一致 | R-BIN-02 | `unit-binManifest`(T2) |
 | 取得 | `src/ensureBins.mjs`轉呼叫 wsemi`fsEnsureBins`;`WHtml2docx`轉檔前經它取路徑;`WHtml2docx.ensureBins`供部署前預先取得;`autoDownloadFiles.mjs`為薄包裝 | R-BIN-03,06 | `api-ensureBins`,`WHtml2docx.test` |
 | 已移除 | `src/downloadFiles.mjs`(`fsDownloadFile`直連),`scripts/install.mjs`及`package.json`之`postinstall` | R-BIN-03 | `unit-binManifest`(無 postinstall) |
-| 忽略規則 | `.npmignore`:`/bin/*`,`!/bin/manifest.json`,`/bin-cache/`,`sgud`;`.gitignore`:`/bin-cache/` | R-BIN-01 | `unit-binManifest`(T1,S1/S5) |
+| 忽略規則 | `.npmignore`:`/bin/*`,`!/bin/manifest.json`,`/bin-cache/`;不列`sgud`,`sgud/`隨 npm 包發布(R-SCOPE-03);`.gitignore`:`/bin-cache/` | R-BIN-01 | `unit-binManifest`(T1,S1/S5) |
 | 環境變數與離線 | `W_BIN_CACHE`,`W_BIN_MIRROR`,`W_BIN_OFFLINE`;README〈外部執行檔〉已寫 | R-BIN-04,07 | `api-ensureBins`(T3~T7) |
 
 ## 驗證紀錄
+
+- 2026-12-29(hx1761,外審四件之修正):輸出檔改為暫存檔就位(R-OUT-01~05),新增 14 案;改前之`src`跑新案 13 紅、1 略過(實際檔案符號連結),逐項改回皆有案轉紅.新舊對拍 8 組(含格線模板、模板有內容、junction、UNC、`.doc`、無副檔名)以真 Word 進行:7 組之`document.xml`去除逐次識別碼後全同,其餘部件之差異只有 Word 逐次配號與次序;無副檔名者改前 reject、改後成功.並行案曾偶發紅(7/145 輪),為替身附加寫記錄檔互撞,修替身後 0/135 輪.全套`npm test` 176 passing、2 pending(實際檔案符號連結,本機無建立權限)、0 failing;機械變異 47 項,44 項被殺,3 項等價.輸出資料夾長度上限以真 Word 確認:234 字元成功,235 字元 reject(改前成功).
 
 - 2026-12-18(hd1325):`npm test`(本機鏡像離線,起 Word)160 passing、1 pending(真實檔案符號連結案,本機無建立權限)、0 failing;機械變異 63 個,存活者補案後重跑全殺、其餘 3 個等價;未改版、未發布.
 
@@ -69,7 +81,13 @@
 
 - `\\?\C:\<檔名>`與`\\?\C:\<不存在之資料夾>\…`之`fpOutDocx`於入口被拒(`must be under a folder`):wsemi`fsChkFileTarget`之限制(`statSync('\\?\C:\')`回`EISDIR`),套件端(實測 Word 另存`\\?\<磁碟>:\`路徑本即失敗,實際可用範圍未減)不繞道,待 wsemi 處理(feedback).
 - `errTemp`(轉檔器 stdout/stderr)照舊附轉檔器原文,其中可能含路徑(非本輪四則訊息).
-- **清單待重產(h439 第二段)**:主控提交並推送新`bin/htmlToDocx.exe`(與`srcPython/htmlToDocx.py`,`src/WHtml2docx.mjs`,測試,README,sgud)後,執行`node toolg/genBinManifest.mjs --commit <新提交>`重產`bin/manifest.json`,再跑全套(R-BIN-08).重產前`npm test`有預期之紅(T2,及依清單取得 exe 之案).
+- **轉檔器修正輪(另立;本套件之`srcPython/htmlToDocx.py`與`bin/htmlToDocx.exe`,須分兩段發布)**.以下皆以 Word 16 實跑確認(hx1761,2026-12-29),現行行為寫於 README〈圖片〉〈外部提供docx模板要點〉〈已知限制〉:
+  1. **含零寬空格之段落失去格式**:移除 U+200B 之步驟以`rng.Text = …`整段改寫.同一段[一般,`<b>`,`<a>`,`<i>`,圖]加入`&#8203;`前後之`document.xml`:`w:r` 5→2,`w:b` 1→0,`w:i` 1→0,`w:hyperlink` 1→0,`w:drawing` 1→0,文字成`一般粗體連結斜體`加`/`(圖之位置).使用者原有之零寬空格亦一併移除.改法宜只刪該字元(如`Find`取代)而不重設整段文字.
+  2. **浮動圖片不受最大寬高與預留格數限制**:縮放只走訪`InlineShapes`.600×900 px 之圖於`imgRatioWidthMax: 0.3`時,行內者 124.6×186.9 點,`align="right"`引用圖檔者維持 450×675 點(`wp:anchor`).`data:`圖加`align`者匯入後仍為行內圖,重現須用圖檔.
+  3. **版心寬未扣裝訂邊**:`getImgSizeMax`以頁寬減左右邊界計;裝訂邊 72 點之模板,圖寬仍為 415.3 點(可用寬 343.3 點).裝訂邊在上方者(`GutterPos`)影響的是高度,一併處理.
+  4. **後處理失敗仍回成功**:字型、圖片縮放、清單間距、對齊、零寬空格五段各自`except`後只印 stderr,仍印`success`而離開碼 0,`WHtml2docx`成功時不轉出 stderr.實例:字型值無法設定時`TypeError`只在 stderr,其後之字型亦未套用;模板內文含鎖定內容之內容控制項時,字型未套用而連 stderr 亦無.
+  5. **Word 之最近使用清單**:每次另存列入一筆.現列入者為暫存檔名,每次轉檔各占一筆(清單共 100 筆,會擠掉使用者自己的項目);`SaveAs2`給`AddToRecentFiles=False`即可避免.
+- 轉檔器偶不結束(hx1761 見 1 次,改前之 `src`):輸出檔已寫好、WINWORD 已結束,而轉檔器仍在,至`opt.timeout`到時才被結束.該輪以真 Word 轉檔約 75 次中 1 次,成因未明.experience〈可見視窗看門狗改為連續可見才結束〉所記之全套紅 1 次與此同形,而本次看門狗未結束任何 Word,故該處之推斷(看門狗結束 Word 所致)不足以解釋.未給`opt.timeout`者會一直等待.
 - 另存重試(h439)之限制:只對 scode `-2146823132` 重試;衝突機轉(兩實例同夾建立暫存檔之競態)為推論,無系統層(Procmon 類)證據;根本避開法為令並行轉檔之輸出分屬不同資料夾(README〈並行轉檔與另存重試〉).⑨ 與〈save retry〉須本機有 python 與 pywin32(無則略過並印出原因,不略過即全綠之前提).他三個 Word 套件(w-docx2html,w-docx-split,w-docx2pdf)之同形風險未實測(見 feedback 第 7 列).
 - Word 實例隔離之未實測格:使用者開著可見之互動 Word 時(不得開可見視窗,依 R-WORD-01 之機轉推論不受影響);轉檔中使用者自檔案總管開 docx 是否經 DDE 進入本行程之隱藏實例(若進入,R-WORD-02 見外來文件即不 Quit);`countOtherDocs`之「無法判定→保留實例」分支無法注入,只以讀碼驗證.
 - Word 實例隔離之已知限制(外審 hd408):他行程(舊寫法)先 Quit 本行程之實例,或取用本行程已開之同一文件物件時,本行程仍會失敗或關掉該文件,須對方改用`DispatchEx`(w-docx2html,w-docx-split,w-docx2pdf 由主控另派);盤點與 Quit 之間他人仍可連入;保留實例時之 stderr 提示 JS 端不轉出(`WHtml2docx`成功只回`ok`);`DispatchEx`本身於取得控制代碼前失敗時無從收尾;轉檔器被`opt.timeout`強制結束時 WINWORD 不在其行程樹(JSDoc 已載);指定模板之巨集安全性(`AutomationSecurity`未設)屬改前既有設計,未處理.
