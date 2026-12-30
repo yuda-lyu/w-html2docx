@@ -7,6 +7,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import sys
 import time
 from unittest.mock import MagicMock
@@ -14,11 +15,15 @@ from unittest.mock import MagicMock
 import pythoncom
 
 SCODE_CONFLICT = -2146823132 #Word「無法儲存或建立此檔案」
+SCODE_CONFLICT2 = -2146822828 #Word「發生檔案錯誤」(同一情境之另一碼)
 SCODE_IN_USE = -2146822935 #Word「檔案正被另一處理程序使用」(占用輸出檔時之回報, 非暫時性衝突之碼)
 
+sys.path.insert(0, os.path.dirname(sys.argv[1])) #轉檔器匯入同夾之wordGuard.py, 而python -I不含該夾
 spec = importlib.util.spec_from_file_location('htmlToDocxUnderTest', sys.argv[1])
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+m.WordGuard._identify = lambda self, app: None #假Word沒有視窗與行程, 不認定
+sys.modules['wordGuard'].EXIT_GRACE = float('inf') #本檔於同一行程內多次呼叫core, 各次之監看不得代為結束行程
 
 
 def comErr(scode):
@@ -26,12 +31,13 @@ def comErr(scode):
 
 
 def makeDoc(errs, always):
-    #假文件(其餘成員任意存取皆可): SaveAs2依序拋出errs中之例外, 其後(或errs耗盡)成功; always為True時永遠拋errs[-1]; st['calls']為SaveAs2之呼叫次數
+    #假文件(其餘成員任意存取皆可): SaveAs2依序拋出errs中之例外, 其後(或errs耗盡)成功; always為True時永遠拋errs[-1]; st['calls']為SaveAs2之呼叫次數, st['args']為各次之引數
     doc = MagicMock()
-    st = {'errs': list(errs), 'calls': 0}
+    st = {'errs': list(errs), 'calls': 0, 'args': []}
 
-    def saveAs2(fp, fmt):
+    def saveAs2(*args):
         st['calls'] += 1
+        st['args'].append(list(args))
         if always:
             raise st['errs'][-1]
         if len(st['errs']) > 0:
@@ -92,6 +98,8 @@ res = {}
 #saveAs2WithRetry
 res['u_first_ok'] = runWith([], False, 5, 300)
 res['u_two_then_ok'] = runWith([C(), C()], False, 5, 300, rand=lambda: 0.25)
+res['u_second_code'] = runWith([comErr(SCODE_CONFLICT2), C()], False, 5, 300) #兩碼皆重試, 次數合計
+res['u_second_exhausted'] = runWith([comErr(SCODE_CONFLICT2)], True, 2, 300)
 res['u_exhausted'] = runWith([C()], True, 3, 300, rand=lambda: 0.5)
 res['u_other_code'] = runWith([comErr(SCODE_IN_USE)], True, 5, 300)
 res['u_not_com_error'] = runWith([ValueError('boom')], True, 5, 300)
@@ -102,6 +110,7 @@ res['u_conflict_then_other'] = runWith([C(), comErr(SCODE_IN_USE)], False, 5, 30
 
 #core: 轉檔器入口之設定解析與完整流程
 res['c_retry_ok'] = runCore({'saveRetryCount': 2, 'saveRetryInterval': 0}, [C(), C()], False)
+res['c_second_code'] = runCore({'saveRetryCount': 2, 'saveRetryInterval': 0}, [comErr(SCODE_CONFLICT2), C()], False)
 res['c_exhausted'] = runCore({'saveRetryCount': 2, 'saveRetryInterval': 0}, [C()], True)
 res['c_count0'] = runCore({'saveRetryCount': 0, 'saveRetryInterval': 0}, [C()], True)
 res['c_default'] = runCore({}, [C()], True) #舊版呼叫端不送此二鍵: 預設5次, 基準300毫秒

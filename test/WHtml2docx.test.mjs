@@ -1,16 +1,17 @@
 import fs from 'fs'
 import http from 'http'
 import path from 'path'
-import { spawn, spawnSync } from 'child_process'
+import { spawn, spawnSync, execFileSync } from 'child_process'
 import w from 'wsemi'
 import assert from 'assert'
 import { unzipSync, strFromU8 } from 'fflate'
 import WHtml2docx from '../src/WHtml2docx.mjs'
 import ensureBins from '../src/ensureBins.mjs'
 import { setBinEnv } from './tools/binEnv.mjs'
-import { genTallPng, genGridTemplate, genFigureHtml, getImgHeights, getFigurePages } from './tools/imgHeightFixture.mjs'
+import { genPng, genTallPng, genGridTemplate, genFigureHtml, getImgHeights, getFigurePages } from './tools/imgHeightFixture.mjs'
 import { LINK_CASES, genLinkCases, genHtml, genLinkHtml, getDocxPictures } from './tools/imgLinkFixture.mjs'
-import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer } from './tools/wordInstance.mjs'
+import { genGutterTpl, genCoverTpl, genLockedTpl, getPictureSizes } from './tools/tplFixture.mjs'
+import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer } from './tools/wordInstance.mjs'
 
 
 function isWindows() {
@@ -1300,8 +1301,372 @@ describe('WHtml2docx Word instance isolation', function() {
         await assertNoVisible(iw)
     })
 
+    //leftAt, 指向fd之下各檔之停用項目與開檔中之紀錄(強制結束所留者)
+    let leftAt = (fd) => {
+        return [...listDisabledItems(), ...listStartupItems()].filter((v) => v.fp.toLowerCase().startsWith(fd.toLowerCase()))
+    }
+
+    it('⑩時限到時(R-WORD-08, 09, 11): Word停在匯入中時, 轉檔器結束自己所起之Word並reject可辨認為逾時之訊息; 他行程之Word不受影響, 原有之輸出檔不變, 不留暫存檔與停用項目, 模板隨即可再轉檔', async function() {
+        this.timeout(240000)
+        let iw = watch.lines.length
+        let h = await startHeldWord(fpStopOf('held10'))
+        let srv = await startHoldServer(png)
+        let fdT = path.join(fdTmp, 'timeout')
+        fs.mkdirSync(fdT, { recursive: true })
+        let fpT = path.join(fdT, 'tpl.docx')
+        fs.copyFileSync(path.resolve('./src/tmp.docx'), fpT)
+        let fpOut = path.join(fdT, 'out.docx')
+        fs.writeFileSync(fpOut, 'OLD')
+        try {
+            let p = conv2(genHoldHtml('timeout/hold', srv.url), fpOut, { fpInTemp: fpT, timeout: 8000 })
+            assert.strict.deepEqual(true, await untilHold(srv, p), 'conversion ended before Word requested the picture')
+            let mine = newPids().filter((v) => v !== h.pid)
+            assert.strict.deepEqual(1, mine.length, JSON.stringify(mine))
+            let r = await p
+
+            //規格: 拒絕訊息可辨認為逾時, 並寫明Word已結束
+            assert.strict.deepEqual(false, r.ok)
+            assert.strict.deepEqual(true, r.err.startsWith('code[1]:') && r.err.includes('error: TimeoutError: conversion exceeded 8000 ms') && r.err.includes('Word instance is terminated'), r.err)
+
+            //規格: 自己之WINWORD不留, 他行程之Word仍在且文件不變
+            assert.strict.deepEqual([], await waitWordGone(mine))
+            await assertHeldIntact(h)
+
+            //規格: 原有之輸出檔不變, 不留暫存檔(wh2d-*, ~$*), 不留停用項目
+            assert.strict.deepEqual(['hold.html', 'out.docx', 'tpl.docx'], fs.readdirSync(fdT).sort())
+            assert.strict.deepEqual('OLD', fs.readFileSync(fpOut, 'utf8'))
+            assert.strict.deepEqual([], leftAt(fdT))
+
+            //規格: 同一模板與同一來源隨即可再轉檔成功
+            srv.release()
+            let r2 = await conv2(path.join(fdT, 'hold.html'), fpOut, { fpInTemp: fpT })
+            assert.strict.deepEqual({ ok: true, err: '' }, r2)
+            assert.strict.deepEqual(true, getDocumentXml(fpOut).includes('Word instance timeout/hold'))
+            assert.strict.deepEqual([], leftAt(fdT))
+        }
+        finally {
+            await srv.close()
+            await h.stop()
+        }
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑪時限到時而實例內有他行程之文件(R-WORD-10): 不結束該Word, 於訊息寫明, 對方之文件保留而可續用', async function() {
+        this.timeout(240000)
+        let iw = watch.lines.length
+        let srv = await startHoldServer(png)
+        let b = null
+        let x = []
+        try {
+            let p = conv2(genHoldHtml('timeout-borrowed', srv.url), path.join(fdOut, 'timeout-borrowed.docx'), { timeout: 20000 })
+            assert.strict.deepEqual(true, await untilHold(srv, p), 'conversion ended before Word requested the picture')
+            x = newPids()
+            assert.strict.deepEqual(1, x.length, JSON.stringify(x))
+            b = startBorrower(fpStopOf('borrower11'), { text: 'unsaved text of the borrowing client 1792' })
+            let { line } = await b.waitLine(/^(ADDED|NOATTACH|VISIBLE|EXIT)/)
+            assert.strict.deepEqual('ADDED', line, b.lines.join(' / '))
+            let r = await p
+
+            //規格: 仍以逾時reject, 訊息寫明保留之理由; 該WINWORD仍在
+            assert.strict.deepEqual(false, r.ok)
+            assert.strict.deepEqual(true, r.err.includes('error: TimeoutError: conversion exceeded 20000 ms') && r.err.includes('Word instance is kept since 1 document(s) opened by another client'), r.err)
+            assert.strict.deepEqual(x, newPids())
+
+            //規格: 放行後對方可寫入並讀得自己之文件; 對方用畢結束該實例
+            srv.release()
+            let { line: lt } = await b.waitLine(/^(TEXTSET|SETFAIL|EXIT)/)
+            assert.strict.deepEqual('TEXTSET', lt, b.lines.join(' / '))
+            await b.stop()
+            assert.strict.deepEqual(true, b.lines.some((v) => /^DOCS \d+ /.test(v) && v.endsWith(b.text)), b.lines.join(' / '))
+            b = null
+        }
+        finally {
+            if (b) {
+                await b.stop()
+            }
+            await srv.close()
+        }
+        assert.strict.deepEqual([], await waitWordGone(x))
+        await assertNoVisible(iw)
+    })
+
+    it('⑫時限於另存重試期間到(R-WORD-08): 結束自己所起之Word並以逾時結束, 不產生輸出檔, 不留暫存檔', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+        let fdS = path.join(fdTmp, 'timeout-save')
+        fs.mkdirSync(fdS, { recursive: true })
+        let fpHtml = genPage('timeout-save-src', '<h1>Word instance timeout-save</h1><p>text</p>')
+        let prog = (await WHtml2docx.ensureBins())['htmlToDocx.exe']
+        let d = denyCreateIn(fdS)
+        let c = null
+        try {
+            assert.strict.deepEqual(true, d.denied, 'the substitute lock did not take effect')
+            c = startConverter(prog, { ...baseInp(fpHtml, path.join(fdS, 'out.docx')), saveRetryCount: 100000, saveRetryInterval: 100, timeLimit: 10000 })
+            await c.waitStderr(/^save retry 1\/100000 /m)
+            await c.done
+        }
+        finally {
+            d.release()
+            if (c) {
+                c.kill()
+            }
+        }
+        assert.strict.deepEqual([1, 'error: TimeoutError: conversion exceeded 10000 ms'], [c.code, c.stdout.trim()], c.stderr.slice(-600))
+        assert.strict.deepEqual(true, c.stderr.includes('Word instance is terminated'), c.stderr.slice(-600))
+        assert.strict.deepEqual([], fs.readdirSync(fdS))
+        assert.strict.deepEqual([], leftAt(fdTmp))
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑬時限於Word另存進行中到(R-WORD-11): 結束後清除本行程所留之~$檔與另存暫存檔, 不產生輸出檔', async function() {
+        this.timeout(240000)
+        if (!pyReady()) {
+            console.log('skip [⑬]: python with pywin32 is not available')
+            this.skip()
+        }
+        let iw = watch.lines.length
+
+        //規格⑬: 以轉檔器之python程式載入, 於大檔之另存開始後始令其到時(時刻由另存開始推算, 非以整體耗時猜測)
+        let fdS = path.join(fdTmp, 'timeout-saving')
+        fs.mkdirSync(fdS, { recursive: true })
+        let r = spawnSync('python', ['-I', '-B', path.resolve('./test/tools/saveTimeoutProbe.py'), path.resolve('./srcPython/htmlToDocx.py'), path.resolve('./src/tmp.docx'), fdS], { encoding: 'utf8', windowsHide: true, timeout: 180000 })
+        assert.strict.deepEqual(1, r.status, `${r.stdout} ${r.stderr}`)
+        assert.strict.deepEqual(true, /^error: TimeoutError: conversion exceeded \d+ ms$/.test(r.stdout.trim()), r.stdout)
+
+        //前提: 到時當下確在另存中(已出現使用中之另存暫存檔或~$檔), 否則本案空過
+        assert.strict.deepEqual(true, /^seen while saving: .*~/m.test(r.stderr), r.stderr)
+        assert.strict.deepEqual(true, r.stderr.includes('Word instance is terminated'), r.stderr)
+        assert.strict.deepEqual(['in.html'], fs.readdirSync(fdS))
+        assert.strict.deepEqual([], leftAt(fdTmp))
+        assert.strict.deepEqual([], await waitWordGone(newPids()))
+        await assertNoVisible(iw)
+    })
+
+    it('⑭不列入最近使用清單(R-WORD-12): 轉檔後Word之各清單皆無來源, 模板與輸出, 原有之項目不被擠掉', async function() {
+        this.timeout(180000)
+        let iw = watch.lines.length
+
+        //mru, Word登錄內名稱含MRU之各機碼之全部檔案項目(只讀)
+        let mru = () => {
+            let out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Office\\16.0\\Word', '/s'], { encoding: 'latin1', windowsHide: true, maxBuffer: 64 * 1024 * 1024 })
+            let rs = []
+            let key = ''
+            for (let l of out.split(/\r?\n/)) {
+                if (/^HKEY_/.test(l)) {
+                    key = l
+                }
+                else if (/\\(File|Place|User) MRU/i.test(key) && /REG_SZ/.test(l)) {
+                    rs.push(l.replace(/^\s+\S+ \d+\s+REG_SZ\s+/, '').replace(/^(\[[^\]]*\])+\*?/, ''))
+                }
+            }
+            return rs
+        }
+
+        //檔名取本次獨有之名稱: 清單之項目為路徑(非ASCII字元以系統字碼頁讀出為亂碼, 故以英數之檔名比對)
+        let token = `mru${process.pid}${Date.now()}`
+        let fdM = path.join(fdTmp, token)
+        fs.mkdirSync(fdM, { recursive: true })
+        let fpT = path.join(fdM, `tpl-${token}.docx`)
+        fs.copyFileSync(path.resolve('./src/tmp.docx'), fpT)
+        let fpHtml = genPage(`${token}/in-${token}`, '<h1>Word instance mru</h1><p>text</p>')
+        let pre0 = mru()
+        let r = await conv2(fpHtml, path.join(fdM, `out-${token}.docx`), { fpInTemp: fpT })
+        assert.strict.deepEqual({ ok: true, err: '' }, r)
+        assert.strict.deepEqual([], await waitWordGone(newPids())) //清單於Word結束時才寫入登錄
+        let post0 = mru()
+        assert.strict.deepEqual([], post0.filter((v) => v.includes(token)))
+        assert.strict.deepEqual([], pre0.filter((v) => !post0.includes(v)))
+        await assertNoVisible(iw)
+    })
+
 })
 
+
+describe('WHtml2docx converter output(真Word: 浮動圖片, 裝訂邊, SVG檔, 零寬空格, 後處理警告)', function() {
+
+    //check
+    if (!isWindows()) {
+        return
+    }
+
+    let fdTmp = path.resolve('./test/_tmp/WHtml2docx-output')
+    let restoreBinEnv = null
+    let watch = null
+    let fps = {}
+
+    //內建模板之版心(點): 頁面11906×16838, 左右邊界1800, 上下邊界1440 twip; 圖片最大高度為版心高乘以0.937043054427296
+    let ratioH = 0.937043054427296
+    let contentW = (11906 - 3600) / 20
+    let contentH = (16838 - 2880) / 20
+
+    //fit, 寬w高h之圖縮至不超過maxW×maxH(等比例, 不放大)
+    let fit = (w, h, maxW, maxH) => {
+        let s = Math.min(1, maxW / w, maxH / h)
+        return [w * s, h * s]
+    }
+
+    //assertSizes, 各圖片之種類與寬高(點), 容許0.6點(Word之尺寸進位)
+    let assertSizes = (xml, wants) => {
+        let ps = getPictureSizes(xml)
+        assert.strict.deepEqual(wants.map((v) => v[0]), ps.map((v) => v.kind))
+        for (let i = 0; i < wants.length; i++) {
+            let [, [w, h]] = wants[i]
+            assert.strict.ok(Math.abs(ps[i].w - w) <= 0.6 && Math.abs(ps[i].h - h) <= 0.6, `picture ${i}: ${ps[i].w}×${ps[i].h}, expected ${w}×${h}`)
+        }
+    }
+
+    let genPage = (name, body) => {
+        let fp = path.join(fdTmp, `${name}.html`)
+        fs.writeFileSync(fp, `<!DOCTYPE html><html><head><meta charset="utf-8"></head><body>${body}</body></html>`, 'utf8')
+        return fp
+    }
+
+    //conv, 轉檔並回傳{ ok, err, xml, files, logs }; logs為opt.debug為true時由opt.funLog收到之警告
+    let conv = async (name, body, opt = {}) => {
+        let fpOut = path.join(fdTmp, `${name}.docx`)
+        let r = { ok: false, err: '', xml: '', files: {}, logs: [] }
+        let funLog = (msg, info) => {
+            r.logs.push([info.key, msg.split(': ').pop()])
+        }
+        await WHtml2docx(genPage(name, body), fpOut, { debug: true, funLog, ...opt })
+            .then((v) => {
+                r.ok = v === 'ok'
+            })
+            .catch((e) => {
+                r.err = String(e)
+            })
+        if (r.ok) {
+            r.files = unzipSync(new Uint8Array(fs.readFileSync(fpOut)))
+            r.xml = strFromU8(r.files['word/document.xml'])
+        }
+        return r
+    }
+
+    before(async function() {
+        this.timeout(120000)
+        restoreBinEnv = setBinEnv('WHtml2docx-output-bin')
+        await WHtml2docx.ensureBins()
+        fs.rmSync(fdTmp, { recursive: true, force: true })
+        fs.mkdirSync(fdTmp, { recursive: true })
+
+        //圖檔: 尺寸(像素)乘以0.75為點
+        let put = (name, data) => {
+            fps[name] = path.join(fdTmp, name)
+            fs.writeFileSync(fps[name], data)
+        }
+        put('tall.png', genPng(900, 1500, [30, 90, 200])) //675×1125點
+        put('wide.png', genPng(1400, 300, [30, 160, 90])) //1050×225點
+        put('small.png', genPng(80, 40, [200, 60, 60])) //60×30點
+        let body = (color) => `<rect width="900" height="600" fill="${color}"/>` //各檔不同色: 內容相同者Word只存一份
+        let attr = 'width="900" height="600" viewBox="0 0 900 600"' //675×450點
+        put('plain.svg', `<svg xmlns="http://www.w3.org/2000/svg" ${attr}>${body('#dc2626')}</svg>`)
+        put('bom.svg', `\uFEFF<?xml version="1.0" encoding="UTF-8"?><svg xmlns="http://www.w3.org/2000/svg" ${attr}>${body('#16a34a')}</svg>`)
+        put('doctype.svg', `<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://127.0.0.1:9/svg11.dtd"><svg xmlns="http://www.w3.org/2000/svg" ${attr}>${body('#2563eb')}</svg>`)
+        put('prefix.svg', `<s:svg xmlns:s="http://www.w3.org/2000/svg" ${attr}><s:rect width="900" height="600" fill="#9333ea"/></s:svg>`)
+        put('big5.svg', Buffer.concat([Buffer.from(`<?xml version="1.0" encoding="big5"?><svg xmlns="http://www.w3.org/2000/svg" ${attr}>${body('#ca8a04')}<text>`), Buffer.from([0xa4, 0xa4]), Buffer.from('</text></svg>')]))
+        put('broken.svg', `<svg xmlns="http://www.w3.org/2000/svg" ${attr}><rect`)
+        put('empty.svg', '')
+        put('html.svg', '<html><body>x</body></html>')
+
+        watch = await startVisibleWordWatch(path.join(fdTmp, 'watch.stop'))
+    })
+
+    after(async function() {
+        this.timeout(60000)
+        let vis = watch ? await watch.visibleSince(0) : []
+        if (watch) {
+            await watch.stop()
+        }
+        if (restoreBinEnv) {
+            restoreBinEnv()
+        }
+        fs.rmSync(fdTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+        try {
+            fs.rmdirSync(path.resolve('./test/_tmp')) //尚有其他測試之暫存時非空, 略過
+        }
+        catch (err) {}
+        assert.strict.deepEqual([], vis) //規格: 不得開啟可見之Word視窗
+    })
+
+    it('R-IMG-06 浮動圖片(png與svg)套用與行內圖片相同之最大寬高; 模板自有之整頁浮動底圖不縮小', async function() {
+        this.timeout(120000)
+        let fpT = genCoverTpl(path.join(fdTmp, 'tpl-cover.docx'))
+        let t = 'float text '.repeat(40)
+        let r = await conv('float', `<p><img src="${fps['tall.png']}" align="right">${t}</p><p><img src="${fps['plain.svg']}" align="left">${t}</p><p><img src="${fps['small.png']}" align="right">${t}</p><p>tail</p>`, { fpInTemp: fpT, imgRatioHeightMax: 0.5 })
+        assert.strict.deepEqual([true, []], [r.ok, r.logs], r.err)
+        let maxH = contentH * ratioH * 0.5
+        assertSizes(r.xml, [
+            ['anchor', [595.3, 841.9]],
+            ['anchor', fit(675, 1125, contentW, maxH)],
+            ['anchor', fit(675, 450, contentW, maxH)],
+            ['anchor', [60, 30]],
+        ])
+    })
+
+    for (let [name, opt, w, h] of [
+        ['裝訂邊在左(72點): 扣版心寬', { top: false }, contentW - 72, contentH],
+        ['裝訂邊在上(72點): 扣版心高', { top: true }, contentW, contentH - 72],
+        ['兩頁併一張, 每頁為橫式A5(裝訂邊72點): 以單頁之版心計算', { two: true }, contentW - 72, (8391 - 2880) / 20],
+    ]) {
+        it(`R-IMG-07 ${name}`, async function() {
+            this.timeout(120000)
+            let id = `gutter-${opt.two ? 'two' : opt.top ? 'top' : 'left'}`
+            let fpT = genGutterTpl(path.join(fdTmp, `tpl-${id}.docx`), 1440, opt)
+            let r = await conv(id, `<p>a</p><p><img src="${fps['wide.png']}"></p><p><img src="${fps['tall.png']}"></p>`, { fpInTemp: fpT })
+            assert.strict.deepEqual([true, []], [r.ok, r.logs], r.err)
+            assertSizes(r.xml, [['inline', fit(1050, 225, w, h * ratioH)], ['inline', fit(675, 1125, w, h * ratioH)]])
+        })
+    }
+
+    it('R-IMG-08 損壞, 空白, 不是SVG之.svg檔: reject並逐一列出來源, 有效者不列入, 不產生輸出檔', async function() {
+        this.timeout(120000)
+        let names = ['plain.svg', 'broken.svg', 'empty.svg', 'html.svg', 'small.png']
+        let r = await conv('svg-bad', names.map((v) => `<p><img src="${fps[v]}"></p>`).join(''))
+        assert.strict.deepEqual(false, r.ok)
+        assert.strict.deepEqual(['broken.svg', 'empty.svg', 'html.svg'].map((v) => `unresolved linked picture: ${fps[v]}`), r.err.split(/\r?\n/).filter((v) => /^unresolved linked picture: /.test(v)), r.err)
+        assert.strict.deepEqual(true, r.err.includes('error: LinkedPictureError: 3 linked picture(s) can not be embedded since Word can not resolve their source(see stderr)'), r.err)
+        assert.strict.deepEqual(false, fs.existsSync(path.join(fdTmp, 'svg-bad.docx')))
+    })
+
+    it('R-IMG-08 有效之SVG檔(BOM, DOCTYPE, 命名空間前綴, big5編碼)照常內嵌', async function() {
+        this.timeout(120000)
+        let names = ['plain.svg', 'bom.svg', 'doctype.svg', 'prefix.svg', 'big5.svg']
+        let r = await conv('svg-ok', names.map((v) => `<p><img src="${fps[v]}"></p>`).join(''))
+        assert.strict.deepEqual([true, []], [r.ok, r.logs], r.err)
+        assertSizes(r.xml, names.map(() => ['inline', fit(675, 450, contentW, contentH * ratioH)]))
+        assert.strict.deepEqual(5, Object.keys(r.files).filter((v) => /^word\/media\/.*\.svg$/.test(v)).length)
+        assert.strict.deepEqual(false, strFromU8(r.files['word/_rels/document.xml.rels']).includes('relationships/image" Target="file:'))
+    })
+
+    it('R-POST-02 零寬空格: 整段只有零寬空格者(含儲存格內)清除, 夾有文字之段落維持粗體, 連結, 圖片與其零寬空格', async function() {
+        this.timeout(120000)
+        let z = String.fromCharCode(0x200B)
+        let r = await conv('zwsp', `<p>甲${z}文字<b>粗體</b>與<a href="http://127.0.0.1/x">連結</a>。</p><p>圖<img src="${fps['small.png']}">後${z}<i>斜體</i></p><div data-for="br">${z}</div><div style="text-align:center" data-for="br">${z}</div><table border="1"><tr><td>${z}</td><td>乙${z}<b>粗</b></td></tr></table><p>end</p>`)
+        assert.strict.deepEqual([true, []], [r.ok, r.logs], r.err)
+        let texts = getParagraphs(r.xml).map((v) => v.text)
+        assert.strict.deepEqual([`甲${z}文字粗體與連結。`, `圖後${z}斜體`, '', '', '', `乙${z}粗`, 'end'], texts.slice(texts.findIndex((v) => v.includes('甲')), texts.findIndex((v) => v === 'end') + 1))
+        let runOf = (t) => (r.xml.match(/<w:r\b[^>]*>(?:(?!<\/w:r>)[\s\S])*<\/w:r>/g) || []).find((v) => v.includes(`>${t}</w:t>`)) || ''
+        assert.strict.deepEqual([true, true, true], [/<w:b\/>/.test(runOf('粗體')), /<w:i\/>/.test(runOf('斜體')), /<w:b\/>/.test(runOf('粗'))])
+        assert.strict.deepEqual(true, /<w:hyperlink\b[^>]*r:id=/.test(r.xml) && strFromU8(r.files['word/_rels/document.xml.rels']).includes('Target="http://127.0.0.1/x"'))
+        assertSizes(r.xml, [['inline', [60, 30]]])
+    })
+
+    it('R-POST-01 後處理之警告: 模板內有鎖定內容之控制項時仍轉檔成功, 其餘內容照常處理, 各步驟以opt.funLog輸出一則未套用處數', async function() {
+        this.timeout(120000)
+        let fpT = genLockedTpl(path.join(fdTmp, 'tpl-locked.docx'))
+        let z = String.fromCharCode(0x200B)
+        let r = await conv('locked', `<p>unlocked</p><div data-for="br">${z}</div><p><img src="${fps['wide.png']}"></p>`, { fpInTemp: fpT })
+        assert.strict.deepEqual(true, r.ok, r.err)
+        assert.strict.deepEqual([['font', '1'], ['image-size', '1'], ['alignment', '2'], ['zero-width-space', '1']], r.logs)
+        assertSizes(r.xml, [['inline', [600, 60]], ['inline', fit(1050, 225, contentW, contentH * ratioH)]])
+        assert.strict.deepEqual(1, r.xml.split(z).length - 1) //只剩鎖定段落內者
+        let p = getParagraphs(r.xml).find((v) => v.text === 'unlocked')
+        assert.strict.deepEqual('both', p.align)
+    })
+
+})
 
 describe('WHtml2docx save retry(轉檔器之另存重試, 以假Word物件驗證, 不啟動Word)', function() {
 
@@ -1310,7 +1675,7 @@ describe('WHtml2docx save retry(轉檔器之另存重試, 以假Word物件驗證
         return
     }
 
-    //規格(主控排程第439項, 2026-11-27): 另存遇暫時性衝突(scode -2146823132)有界重試, 重試用盡或其他錯誤照常失敗(fail-closed);
+    //規格(主控排程第439項, 2026-11-27; 2026-12-30增第二碼): 另存遇暫時性衝突(scode -2146823132, -2146822828)有界重試, 重試用盡或其他錯誤照常失敗(fail-closed);
     //  srcPython/htmlToDocx.py以模組載入(不執行run), 由test/tools/saveRetryProbe.py以假Word物件跑出各情境之觀察值, 本組逐項斷言
 
     let o = null
@@ -1337,6 +1702,13 @@ describe('WHtml2docx save retry(轉檔器之另存重試, 以假Word物件驗證
     it('重試用盡仍失敗者拋出原例外(fail-closed, 不回成功): 呼叫次數為首次加重試次數, 重試次數為0即不重試', function() {
         assert.strict.deepEqual({ ret: null, raised: 'com_error:-2146823132', calls: 4, sleeps: [0.45, 0.45, 0.45] }, o.u_exhausted)
         assert.strict.deepEqual({ ret: null, raised: 'com_error:-2146823132', calls: 1, sleeps: [] }, o.u_count0)
+    })
+
+    it('同一情境之另一碼(scode -2146822828, 「發生檔案錯誤」)同樣重試: 兩碼之次數合計, 用盡者拋出原例外, 重試行所印為當次之碼', function() {
+        assert.strict.deepEqual({ ret: 2, raised: null, calls: 3, sleeps: [0.375, 0.375] }, o.u_second_code)
+        assert.strict.deepEqual({ ret: null, raised: 'com_error:-2146822828', calls: 3, sleeps: [0.375, 0.375] }, o.u_second_exhausted)
+        assert.strict.deepEqual(['success', 3], [o.c_second_code.state, o.c_second_code.calls])
+        assert.strict.deepEqual(['1/2 -2146822828', '2/2 -2146823132'], o.c_second_code.retryLines.map((v) => v.replace(/^save retry (\S+) after \d+ ms since SaveAs2 failed with (\S+)$/, '$1 $2')))
     })
 
     it('其他錯誤不重試: 他種scode(輸出檔使用中)、非COM例外、重試中改回他種錯誤皆即刻拋出', function() {

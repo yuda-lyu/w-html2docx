@@ -19,6 +19,7 @@ PERIOD = 0.8 #每輪間隔秒數, 須大於一次重試之最長等待(基準300
 
 
 def loadModule(fpPy):
+    sys.path.insert(0, os.path.dirname(fpPy)) #轉檔器匯入同夾之wordGuard.py, 而python -I不含該夾
     spec = importlib.util.spec_from_file_location('htmlToDocxUnderTest', fpPy)
     m = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(m)
@@ -39,7 +40,7 @@ def child(role, fpPy, fpTpl, fd, n, chars):
         app.DisplayAlerts = False
         fpT = os.path.join(fd, f'tpl-{role}.docx')
         shutil.copyfile(fpTpl, fpT)
-        doc = app.Documents.Open(fpT, False, True)
+        doc = app.Documents.Open(fpT, False, True, False) #不列入使用者之最近使用清單
         if chars > 0:
             doc.Content.InsertAfter('x ' * (chars // 2))
         print('READY', flush=True)

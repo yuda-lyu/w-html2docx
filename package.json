@@ -1,14 +1,14 @@
 {
   "name": "w-html2docx",
-  "version": "1.0.113",
+  "version": "1.0.114",
   "description": "以Word把html檔套用docx模板轉成docx之Windows工具",
   "main": "dist/w-html2docx.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.129"
+    "wsemi": "^1.9.132"
   },
   "devDependencies": {
     "fflate": "^0.8.4",
-    "w-package-tools": "^1.1.46"
+    "w-package-tools": "^1.1.49"
   },
   "scripts": {
     "test": "mocha --parallel \"test/*.test.mjs\" --timeout 180000",

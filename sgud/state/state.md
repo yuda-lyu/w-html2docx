@@ -2,7 +2,7 @@
 
 本檔記載當前已開發功能之最新狀態(只記現況,過程寫入`sgud/exp/experience.md`),與`sgud/rule/rulebook.md`(藍圖)比對即知尚未做到者.接續工作時先讀本檔.
 
-最近更新:2026-12-29(hx1761:輸出檔先寫為暫存檔再就位).`package.json`之`version`為`1.0.112`,`dependencies.wsemi`為`^1.9.129`,`devDependencies.w-package-tools`為`^1.1.46`(本輪皆未動).本輪之程式、測試與文件尚未提交,由主控提交.
+最近更新:2026-12-30(hw1792:轉檔器之時限、回收與輸出修正).`package.json`之`version`為`1.0.113`,`dependencies.wsemi`為`^1.9.132`,`devDependencies.w-package-tools`為`^1.1.49`.
 
 ## 輸出檔之寫出與就位(規則 R-OUT-01~05)
 
@@ -24,21 +24,35 @@
 | 比例與數值鍵 | `imgRatioWidthMax`/`imgRatioHeightMax`以`rd.num(k,1,{gt:0,max:1})`,`imgHeightReserveLines`/`saveRetryCount`以`rd.int(k,null,{min:0})`,`saveRetryInterval`以`rd.num(k,null,{min:0})`;無效取預設,不拋錯 | R-INPUT-03,04 | 同上 |
 | 字型清單 | `fontFamilies`逐元素`isestr`,任一不合整個取預設;檢測當下取副本 | R-INPUT-05 | 同上 |
 | opt 讀取 | `getOptReader`:非一般物件各鍵視為未給,只讀自有屬性,每鍵一次,存取器拋錯視為未給 | R-INPUT-06 | 同上 |
+| 轉檔時限 | `timeout`未給、`null`或無效者取`1800000`(30 分鐘),`0`為不限時;以`timeLimit`鍵交轉檔器自行計時,JS 端另加 60 秒緩衝作後備 | R-INPUT-06,R-WORD-08 | `api-inputChecks`(以替身讀回所送之`timeLimit`) |
 | D 類保留 | H1,H6,H10,H11(使用者裁定保留現行寫法) | R-INPUT-07 | — |
 | 測試替身 | `test/tools/fakeHtml2docx.mjs`以.NET Framework 內建`csc.exe`編譯替身轉檔器(不需 Word):記錄收到之 JSON,**只在夾具資料夾內寫檔**(寫到夾具外者印`error: outside the fixture folder`),預設不覆寫既有檔;`W_FAKE_OVERWRITE=1`時於夾具內覆寫既有檔(R-INPUT-02 之案啟用,使「輸入未被毀」之雜湊斷言有鑑別力);`W_FAKE_MODE`、`W_FAKE_ECHO`供 R-OUT 之案 | R-INPUT-01~06,R-OUT-01~05 | 同上 |
 
-## Word 實例(規則 R-WORD-01~06)
+## Word 實例(規則 R-WORD-01~14;08 起在`rulebook_converter.md`)
 
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
 | 取得 Word | `srcPython/htmlToDocx.py`之`htmlToDocx`以`wc.DispatchEx('Word.Application')`另起實例(原`Dispatch`會連上已在執行之 Word) | R-WORD-01 | 〈Word instance isolation〉① |
 | 收尾 | `closeOwnWord`:只關本行程之文件;`countOtherDocs`以物件身分盤點他人文件(含受保護檢視);有他人文件或無法判定時不 Quit;`Visible`/`DisplayAlerts`已移入`try` | R-WORD-02,03 | ③④ |
 | 開檔 | 模板與來源唯讀開啟;`fpOut`即該輸入檔時可寫開啟(`isSamePath`;轉檔器本身行為未改,但`WHtml2docx`入口自 hd951 起已拒收輸出即輸入,見 R-INPUT-02,故此路徑只在直接執行轉檔器時可達) | R-WORD-04 | ②(同時,錯開 1.5 秒,交錯),⑤ |
-| 另存 | `saveAs2WithRetry`(h439):只對 scode `-2146823132`(兩個 Word 實例同時另存至同一資料夾之衝突)於同一份文件重試,預設 5 次,基準 300 毫秒乘[1,2)隨機倍率;用盡或他種錯誤拋出原例外(fail-closed).`WHtml2docx`之`opt.saveRetryCount`,`opt.saveRetryInterval`傳至轉檔器 | R-WORD-06 | ⑥⑦⑧⑨,〈save retry〉5 案 |
-| 執行檔 | `bin/htmlToDocx.exe`為 h439 重建者(含另存重試;sha256`93151395ab40dba2f2bfbf274141695b8e93e395dd640fef0657ffcdbe0fbf77`,9521895 位元組),提交`b899f0a`;前版`8bc802a9fb57…`(9521857,hd408 之 Word 實例隔離,提交`f0a400e`) | R-EXE-01 | 模擬夾全套 |
-| 驗證法 | `test/tools/wordInstance.mjs`(可移植輔助,含可見視窗監看,`denyCreateIn`)+`WHtml2docx.test`〈Word instance isolation〉10 案+〈save retry〉5 案(`test/tools/saveRetryProbe.py`,`saveRaceProbe.py`) | — | 修前 exe 紅,新 exe 綠 |
+| 另存 | `saveAs2WithRetry`(h439):只對 scode `-2146823132`、`-2146822828`(兩個 Word 實例同時另存至同一資料夾之衝突)於同一份文件重試,預設 5 次,基準 300 毫秒乘[1,2)隨機倍率;用盡或他種錯誤拋出原例外(fail-closed).`WHtml2docx`之`opt.saveRetryCount`,`opt.saveRetryInterval`傳至轉檔器 | R-WORD-06 | ⑥⑦⑧⑨,〈save retry〉6 案 |
+| 時限 | 轉檔器依`timeLimit`自行計時(監看執行緒),到時結束自己所起之 Word,離開碼 1,stdout`error: TimeoutError: conversion exceeded <n> ms` | R-WORD-08 | 〈Word instance isolation〉⑩⑪⑬,`unit-wordGuard` |
+| 結束 Word 之前提 | 映像名、命令列含`/Automation`、建立晚於轉檔器三項皆合,且無他人文件視窗才結束;不合者不結束並於 stderr 寫明 | R-WORD-09,10 | ⑫,`unit-wordGuard` |
+| 強制結束後之清理 | `DisabledItems`與`StartupItems`只刪指向本次三個檔之值並回讀;`~$`檔只刪本次產生者 | R-WORD-11 | ⑩⑪,`unit-wordGuard` |
+| 最近使用清單 | `Documents.Open`、`SaveAs2`皆不列入 | R-WORD-12 | ⑭,`unit-htmlToDocx` |
+| 行程結束 | 釋放 COM 參照、沖出輸出後`os._exit`;另有 10 秒離開守衛 | R-WORD-13 | `unit-wordGuard` |
+| 巨集 | 開檔前`AutomationSecurity=3`,一律不執行 | R-WORD-14 | `unit-wordGuard`,`unit-htmlToDocx` |
+| 執行檔 | `bin/htmlToDocx.exe`為 hw1792 重建者(sha256`63cd8c147b3975c4663cd7ad151808a1001dbf110e760cac39f67aeb39c8c635`,9888207 位元組);前版`93151395ab40…`(9521895,h439 之另存重試,提交`b899f0a`) | R-EXE-01 | `unit-binManifest` |
+| 驗證法 | `test/tools/wordInstance.mjs`(可移植輔助)+`WHtml2docx.test`〈Word instance isolation〉與〈converter output〉(真 Word)+〈save retry〉、`unit-wordGuard`、`unit-htmlToDocx`(以假 Word 物件執行 python 原始碼,不需 Word) | — | 逐項改回皆轉紅 |
 
-## 圖片內嵌(規則 R-IMG-01~05,R-EXE-01)
+## 後處理(規則 R-POST-01、02)
+
+| 項目 | 現況 | 規則 | 測試 |
+| --- | --- | --- | --- |
+| 各步失敗 | 不中止轉檔;stderr 每步至多一行`warning: <步驟>: <處數或例外類別>`,不含內容與路徑;成功時由`WHtml2docx`於`opt.debug`為`true`時輸出,回傳值仍為`ok` | R-POST-01 | `unit-htmlToDocx`,`api-inputChecks`,〈converter output〉 |
+| 零寬空格 | 只清除整段只由 U+200B 組成之段落(含儲存格);其他段落原樣保留 | R-POST-02 | 同上 |
+
+## 圖片(規則 R-IMG-01~08,R-EXE-01)
 
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
@@ -46,20 +60,25 @@
 | 解析不到即失敗 | 斷開後仍可讀`SourceFullName`者→`LinkedPictureError`,stderr 每來源一行,stdout`error: ...`,離開碼 1,不另存;`WHtml2docx`以`code[1]:\n...`字串 reject(JS 行為未改,僅補 JSDoc) | R-IMG-02,03 | 同 |
 | data URI 圖 | 行為不變(圖數,尺寸) | R-IMG-04 | 同 |
 | 路徑寫法 | README〈圖片〉與〈Breaking changes〉已寫(反斜線絕對,相對原字,`file:///`原字可;正斜線絕對,百分比編碼不可) | R-IMG-05 | — |
+| 浮動圖片 | 來源帶入之浮動圖套用與行內圖相同之最大寬高與預留格數;模板自有之浮動圖、文字方塊、圖形不處理 | R-IMG-06 | 〈converter output〉,`unit-htmlToDocx` |
+| 裝訂邊 | 最大寬高以扣除裝訂邊後之單頁版心計算;多欄者仍以整個版心計(README〈已知限制〉) | R-IMG-07 | 同 |
+| SVG 檔 | 內嵌前檢查為格式正確且根元素為 SVG 命名空間之`svg`,不合者與解析不到之圖同一形式拒絕 | R-IMG-08 | 同 |
 | 轉檔器建置 | `srcPython/build.bat`輸出`..\bin\htmlToDocx.exe`;`srcPython/說明.txt`已更新;`src/htmlToDocx.exe`不更新 | R-EXE-01 | `unit-binManifest` |
 
 ## 外部執行檔(規則 R-BIN-01~08)
 
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
-| 執行檔存放 | `bin/htmlToDocx.exe`為 h439 重建者(另存重試;sha256`93151395ab40dba2…`,9521895 位元組),提交`b899f0a`;前版`8bc802a9fb57…`(9521857,hd408 Word 實例隔離,提交`f0a400e`);更前版`b9d244e2ef64…`(9520499,圖片內嵌,提交`c9e7ea3`);`src/htmlToDocx.exe`保留舊版(舊版自主幹下載,不入 npm 包,不更新,sha256`9c763ac5…`) | R-BIN-05 | `unit-binManifest` |
-| 清單 | `bin/manifest.json`,pinned,commit`b899f0a16d12b0767d2aa4e33516a73378ee1b9a`,1 檔(sha256`93151395ab40…`,9521895),與`bin/htmlToDocx.exe`一致 | R-BIN-02 | `unit-binManifest`(T2) |
+| 執行檔存放 | `bin/htmlToDocx.exe`為 hw1792 重建者(sha256`63cd8c147b3975c4…`,9888207 位元組);前版`93151395ab40…`(9521895,另存重試,提交`b899f0a`)、`8bc802a9fb57…`(9521857,Word 實例隔離,提交`f0a400e`)、`b9d244e2ef64…`(9520499,圖片內嵌,提交`c9e7ea3`);`src/htmlToDocx.exe`保留舊版(舊版自主幹下載,不入 npm 包,不更新,sha256`9c763ac5…`) | R-BIN-05 | `unit-binManifest` |
+| 清單 | `bin/manifest.json`,pinned,1 檔(sha256`63cd8c147b39…`,9888207),與`bin/htmlToDocx.exe`一致;`commit`欄須為含該執行檔之提交,於執行檔提交後填入,填入前自主幹下載會取得前版而雜湊不符 | R-BIN-02 | `unit-binManifest`(T2) |
 | 取得 | `src/ensureBins.mjs`轉呼叫 wsemi`fsEnsureBins`;`WHtml2docx`轉檔前經它取路徑;`WHtml2docx.ensureBins`供部署前預先取得;`autoDownloadFiles.mjs`為薄包裝 | R-BIN-03,06 | `api-ensureBins`,`WHtml2docx.test` |
 | 已移除 | `src/downloadFiles.mjs`(`fsDownloadFile`直連),`scripts/install.mjs`及`package.json`之`postinstall` | R-BIN-03 | `unit-binManifest`(無 postinstall) |
 | 忽略規則 | `.npmignore`:`/bin/*`,`!/bin/manifest.json`,`/bin-cache/`;不列`sgud`,`sgud/`隨 npm 包發布(R-SCOPE-03);`.gitignore`:`/bin-cache/` | R-BIN-01 | `unit-binManifest`(T1,S1/S5) |
 | 環境變數與離線 | `W_BIN_CACHE`,`W_BIN_MIRROR`,`W_BIN_OFFLINE`;README〈外部執行檔〉已寫 | R-BIN-04,07 | `api-ensureBins`(T3~T7) |
 
 ## 驗證紀錄
+
+- 2026-12-30(hw1792,轉檔器修正輪):全套`npm test` 220 passing、2 pending(實際檔案符號連結,本機無建立權限)、0 failing;機械變異 52 項全被殺(4 項補案後).全套首次曾紅 1 案(⑨):兩個 Word 同刻另存之第二個錯誤碼`-2146822828`,已納入 R-WORD-06 之重試.改前之`src`跑`api-inputChecks`7 案紅;轉檔器與 JS 端共 34 處逐項改回,皆有案轉紅(python 端以直接執行原始碼驗證,不重建執行檔).新舊執行檔對拍 20 個樣本:11 個全同,其餘為浮動圖片、裝訂邊、零寬空格與 SVG 檢查之預期差異.連續轉檔 150 次與三行程同時轉檔 30 次皆成功,0 次未結束,無殘留 WINWORD 與解壓夾.下游 w-md2docx 四個測試檔以本工作樹跑 176 passing、1 pending、0 failing.
 
 - 2026-12-29(hx1761,外審四件之修正):輸出檔改為暫存檔就位(R-OUT-01~05),新增 14 案;改前之`src`跑新案 13 紅、1 略過(實際檔案符號連結),逐項改回皆有案轉紅.新舊對拍 8 組(含格線模板、模板有內容、junction、UNC、`.doc`、無副檔名)以真 Word 進行:7 組之`document.xml`去除逐次識別碼後全同,其餘部件之差異只有 Word 逐次配號與次序;無副檔名者改前 reject、改後成功.並行案曾偶發紅(7/145 輪),為替身附加寫記錄檔互撞,修替身後 0/135 輪.全套`npm test` 176 passing、2 pending(實際檔案符號連結,本機無建立權限)、0 failing;機械變異 47 項,44 項被殺,3 項等價.輸出資料夾長度上限以真 Word 確認:234 字元成功,235 字元 reject(改前成功).
 
@@ -81,16 +100,15 @@
 
 - `\\?\C:\<檔名>`與`\\?\C:\<不存在之資料夾>\…`之`fpOutDocx`於入口被拒(`must be under a folder`):wsemi`fsChkFileTarget`之限制(`statSync('\\?\C:\')`回`EISDIR`),套件端(實測 Word 另存`\\?\<磁碟>:\`路徑本即失敗,實際可用範圍未減)不繞道,待 wsemi 處理(feedback).
 - `errTemp`(轉檔器 stdout/stderr)照舊附轉檔器原文,其中可能含路徑(非本輪四則訊息).
-- **轉檔器修正輪(另立;本套件之`srcPython/htmlToDocx.py`與`bin/htmlToDocx.exe`,須分兩段發布)**.以下皆以 Word 16 實跑確認(hx1761,2026-12-29),現行行為寫於 README〈圖片〉〈外部提供docx模板要點〉〈已知限制〉:
-  1. **含零寬空格之段落失去格式**:移除 U+200B 之步驟以`rng.Text = …`整段改寫.同一段[一般,`<b>`,`<a>`,`<i>`,圖]加入`&#8203;`前後之`document.xml`:`w:r` 5→2,`w:b` 1→0,`w:i` 1→0,`w:hyperlink` 1→0,`w:drawing` 1→0,文字成`一般粗體連結斜體`加`/`(圖之位置).使用者原有之零寬空格亦一併移除.改法宜只刪該字元(如`Find`取代)而不重設整段文字.
-  2. **浮動圖片不受最大寬高與預留格數限制**:縮放只走訪`InlineShapes`.600×900 px 之圖於`imgRatioWidthMax: 0.3`時,行內者 124.6×186.9 點,`align="right"`引用圖檔者維持 450×675 點(`wp:anchor`).`data:`圖加`align`者匯入後仍為行內圖,重現須用圖檔.
-  3. **版心寬未扣裝訂邊**:`getImgSizeMax`以頁寬減左右邊界計;裝訂邊 72 點之模板,圖寬仍為 415.3 點(可用寬 343.3 點).裝訂邊在上方者(`GutterPos`)影響的是高度,一併處理.
-  4. **後處理失敗仍回成功**:字型、圖片縮放、清單間距、對齊、零寬空格五段各自`except`後只印 stderr,仍印`success`而離開碼 0,`WHtml2docx`成功時不轉出 stderr.實例:字型值無法設定時`TypeError`只在 stderr,其後之字型亦未套用;模板內文含鎖定內容之內容控制項時,字型未套用而連 stderr 亦無.
-  5. **Word 之最近使用清單**:每次另存列入一筆.現列入者為暫存檔名,每次轉檔各占一筆(清單共 100 筆,會擠掉使用者自己的項目);`SaveAs2`給`AddToRecentFiles=False`即可避免.
-- 轉檔器偶不結束(hx1761 見 1 次,改前之 `src`):輸出檔已寫好、WINWORD 已結束,而轉檔器仍在,至`opt.timeout`到時才被結束.該輪以真 Word 轉檔約 75 次中 1 次,成因未明.experience〈可見視窗看門狗改為連續可見才結束〉所記之全套紅 1 次與此同形,而本次看門狗未結束任何 Word,故該處之推斷(看門狗結束 Word 所致)不足以解釋.未給`opt.timeout`者會一直等待.
-- 另存重試(h439)之限制:只對 scode `-2146823132` 重試;衝突機轉(兩實例同夾建立暫存檔之競態)為推論,無系統層(Procmon 類)證據;根本避開法為令並行轉檔之輸出分屬不同資料夾(README〈並行轉檔與另存重試〉).⑨ 與〈save retry〉須本機有 python 與 pywin32(無則略過並印出原因,不略過即全綠之前提).他三個 Word 套件(w-docx2html,w-docx-split,w-docx2pdf)之同形風險未實測(見 feedback 第 7 列).
+- 模板內文含鎖定內容之內容控制項時(2026-12-30 裁定維持現狀:此類模板少見,逐段設定於段落多之文件會變慢,有使用端提出再做),字型對整份內文皆不套用(`Range.Font`設定不拋錯而無作用),現況為警告`font: 1`並寫入 README〈外部提供docx模板要點〉;改為逐段設定即可套用於控制項以外之文字(feedback #21).
+- 版心計算不處理者(README〈已知限制〉):多欄者以整個版心計而非欄寬;右側與上方裝訂邊並用(`w:rtlGutter`與`w:gutterAtTop`);上邊界為負值(固定位置)者.
+- 以 UTF-16 儲存之 SVG 通過檢查而於 Word 顯示為破圖(改前即如此).
+- 沒有`xmlns`之 svg,與內容為 png 而副檔名為`.svg`者一律拒絕(2026-12-30 裁定維持):Word 原可顯示,但瀏覽器以圖片載入同一檔時亦不顯示,且補一個屬性或改副檔名即可.
+- 轉檔器行程被外部強制結束時(工作管理員、`taskkill`、JS 端後備時限),Word、`StartupItems`之登錄值與單檔 exe 之解壓夾會留下,本套件不回收.
+- 轉檔器偶不結束(hx1761 見 1 次:輸出已寫好、Word 已結束而轉檔器仍在,約 75 次中 1 次):成因未明.現以`os._exit`與 10 秒離開守衛處理(R-WORD-13),重建後之執行檔連續轉檔 150 次中 0 次未結束.
+- 另存重試(h439)之限制:只對 scode `-2146823132`、`-2146822828` 重試;衝突機轉(兩實例同夾建立暫存檔之競態)為推論,無系統層(Procmon 類)證據;根本避開法為令並行轉檔之輸出分屬不同資料夾(README〈並行轉檔與另存重試〉).⑨ 與〈save retry〉須本機有 python 與 pywin32(無則略過並印出原因,不略過即全綠之前提).他三個 Word 套件(w-docx2html,w-docx-split,w-docx2pdf)之同形風險未實測(見 feedback 第 7 列).
 - Word 實例隔離之未實測格:使用者開著可見之互動 Word 時(不得開可見視窗,依 R-WORD-01 之機轉推論不受影響);轉檔中使用者自檔案總管開 docx 是否經 DDE 進入本行程之隱藏實例(若進入,R-WORD-02 見外來文件即不 Quit);`countOtherDocs`之「無法判定→保留實例」分支無法注入,只以讀碼驗證.
-- Word 實例隔離之已知限制(外審 hd408):他行程(舊寫法)先 Quit 本行程之實例,或取用本行程已開之同一文件物件時,本行程仍會失敗或關掉該文件,須對方改用`DispatchEx`(w-docx2html,w-docx-split,w-docx2pdf 由主控另派);盤點與 Quit 之間他人仍可連入;保留實例時之 stderr 提示 JS 端不轉出(`WHtml2docx`成功只回`ok`);`DispatchEx`本身於取得控制代碼前失敗時無從收尾;轉檔器被`opt.timeout`強制結束時 WINWORD 不在其行程樹(JSDoc 已載);指定模板之巨集安全性(`AutomationSecurity`未設)屬改前既有設計,未處理.
+- Word 實例隔離之已知限制(外審 hd408):他行程(舊寫法)先 Quit 本行程之實例,或取用本行程已開之同一文件物件時,本行程仍會失敗或關掉該文件,須對方改用`DispatchEx`(w-docx2html,w-docx-split,w-docx2pdf 由主控另派);盤點與 Quit 之間他人仍可連入;保留實例時之 stderr 提示 JS 端不轉出(`WHtml2docx`成功只回`ok`);`DispatchEx`本身於取得控制代碼前失敗時無從收尾.
 - `dist/w-html2docx.umd.js`仍是舊建置,發布時自動重新產製.
 - `docs/`(JSDoc 靜態站)未重新產製,屬發布流程.
 - 下游 w-md2docx 的`src/utils.mjs`之`exeFound`診斷以 cwd 的`src/htmlToDocx.exe`查找,本改造後執行檔在`bin-cache/`,該診斷將恆為 false(僅診斷顯示,不影響轉檔);由 w-md2docx 主責處理.w-md2html(關閉 base64 時改以絕對路徑引用圖)與 w-md2docx 為路徑方案之下游,見審計 md2docx-run01.

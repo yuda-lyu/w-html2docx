@@ -602,6 +602,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
                 imgHeightReserveLines: null,
                 saveRetryCount: null,
                 saveRetryInterval: null,
+                timeLimit: 1800000,
             }, o)
         })
 
@@ -801,7 +802,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
                 assert.strict.deepEqual(1, calls[k], `${k} should be read once`)
             }
             assert.strict.deepEqual(['A', 'B'], o.fontFamilies)
-            assert.strict.deepEqual([0.5, 0.25, 3, 2, 90, fpTemp], [o.imgRatioWidthMax, o.imgRatioHeightMax, o.imgHeightReserveLines, o.saveRetryCount, o.saveRetryInterval, o.fpInTemp])
+            assert.strict.deepEqual([0.5, 0.25, 3, 2, 90, fpTemp, 600000], [o.imgRatioWidthMax, o.imgRatioHeightMax, o.imgHeightReserveLines, o.saveRetryCount, o.saveRetryInterval, o.fpInTemp, o.timeLimit])
         })
 
         it('R-INPUT-06 opt.debug為true時, 無效值經opt.funLog警告(內容只含程式常數: 鍵名, 要求, 預設值描述, 不含傳入之值), 有效值不警告', async function() {
@@ -824,7 +825,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
                 imgHeightReserveLines: ['a non-negative integer', 'null'],
                 saveRetryCount: ['a non-negative integer', 'null'],
                 saveRetryInterval: ['a non-negative number', 'null'],
-                timeout: ['a positive number', 'null'],
+                timeout: ['a number between 0 and 2147483647', '1800000'],
                 fpInTemp: ['a non-empty string', 'the built-in template'],
             }
             assert.strict.deepEqual(Object.keys(want).sort(), logs.map((v) => v.key).sort(), 'one warning per invalid key')
@@ -852,16 +853,163 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             assert.strict.deepEqual(0, fk.runs().length)
         })
 
-        it('R-INPUT-06 opt.timeout: 正數才採用(逾時即reject), 非正數或非數字視為未給', async function() {
-            for (let v of [0, -5, 'abc', '', true, [], {}, null, undefined, NaN]) {
+        it('R-INPUT-06 opt.timeout: 0至2147483647之數與數字字串照用而以timeLimit交給轉檔器(0為不限時), 其餘(含null)視為未給, 為預設1800000(30分鐘)', async function() {
+            for (let [v, want] of [[0, 0], ['0', 0], [0.5, 0.5], [5, 5], ['600000', 600000], [1800001, 1800001], [2147483647, 2147483647]]) {
                 let o = await okRun({ timeout: v })
-                assert.ok(o.fpOut !== undefined, 'should convert')
+                assert.strict.equal(o.timeLimit, want, `timeout given ${typeof v} should be used as ${want}`)
+            }
+            let bad = [null, undefined, -1, -5, 2147483648, Infinity, -Infinity, NaN, 'abc', '', ' ', '0x10', true, false, [], [5], {}]
+            for (let v of bad) {
+                let o = await okRun({ timeout: v })
+                assert.strict.equal(o.timeLimit, 1800000, `timeout given #${bad.indexOf(v)} (${typeof v}) should be the default`)
+            }
+        })
+
+        it('R-WORD-08 JS端之後備時限: 為交給轉檔器之時限加60000毫秒且不超過計時上限2147483647, 不限時者不設; 轉檔器到時仍未自行結束時由其結束轉檔器並reject, 暫存檔清掉', async function() {
+
+            //asTimer, 於fun執行期間攔截setTimeout: 記下各次之毫秒; 毫秒等於msHold者不計時, 其函數存於held供案內觸發
+            let asTimer = async (msHold, fun) => {
+                let org = globalThis.setTimeout
+                let mss = []
+                let held = []
+                globalThis.setTimeout = (f, ms, ...args) => {
+                    mss.push(ms)
+                    if (ms === msHold) {
+                        held.push(f)
+                        return org(() => {}, 0)
+                    }
+                    return org(f, ms, ...args)
+                }
+                try {
+                    return await fun(mss, held, org)
+                }
+                finally {
+                    globalThis.setTimeout = org
+                }
             }
 
-            //最後才驗逾時(被終止之轉檔器不再寫紀錄, 置於最後免影響其他案之紀錄計數)
+            //先取得執行檔: 首次取得另有下載與鎖之長計時, 不列入下方之計數
+            await okRun()
+
+            //各時限所設之後備: 60000以上之計時只有後備一個(其餘為鎖與重試之短計時)
+            for (let [v, want] of [[undefined, [1860000]], [5000, [65000]], [1, [60001]], [0.5, [60000.5]], [0, []], [2147483646, [2147483647]], [2147483647, [2147483647]], [2147423647, [2147483647]], [2147423646, [2147483646]]]) {
+                let mss = await asTimer(null, async (mss) => {
+                    await okRun({ timeout: v })
+                    return mss
+                })
+                assert.strict.deepEqual(mss.filter((ms) => ms >= 60000), want, `timeout given ${v}`)
+            }
+
+            //轉檔器不理會時限而停住: 後備時限到時結束之(待其已寫出一部分才觸發, 不實際等待65秒)
             fk.reset()
-            let c = await call(fpHtml, fpNew(), { timeout: 1 })
-            assert.ok(c.rejected === true, 'a timeout of 1 ms should reject')
+            let fpOut = path.join(fdW, 'out-backup', 'x.docx')
+            let fdOut = path.dirname(fpOut)
+            fs.mkdirSync(fdOut, { recursive: true })
+            await withEnv({ W_FAKE_MODE: 'hang' }, () => asTimer(65000, async (mss, held, org) => {
+                let p = call(fpHtml, fpOut, { timeout: 5000 })
+                let t0 = Date.now()
+                while (!fs.readdirSync(fdOut).some((fn) => fs.statSync(path.join(fdOut, fn)).size === 4) && Date.now() - t0 < 15000) {
+                    await new Promise((resolve) => org(resolve, 20))
+                }
+                assert.strict.deepEqual([held.length, fs.readdirSync(fdOut).length], [1, 1], 'the converter should be running with one backup timer')
+                held[0]()
+                let c = await p
+                assert.ok(c.rejected === true && String(c.e).startsWith('timeout[65000ms]'), `should reject with the backup timeout: ${c.r} ${c.e}`)
+            }))
+            assert.strict.deepEqual(fs.readdirSync(fdOut), [])
+        })
+
+        it('R-POST-01 後處理警告: 轉檔成功而轉檔器stderr有警告行時仍resolve ok, opt.debug為true才輸出, 每行一則, 內容為步驟與未套用處數(或例外類別); 非固定格式之行不輸出', async function() {
+            let SECRET = 'SECRET_NOT_ECHOED'
+            let sErr = [
+                `save retry 1/5 after 300 ms since ${SECRET}`,
+                'warning: image-size: 3',
+                'warning: font: com_error',
+                `warning: ${SECRET}: 1`,
+                `warning: alignment: ${SECRET} with text`,
+                'warning: list-spacing:',
+                ` warning: list-spacing: 9`,
+                'x warning: list-spacing: 9',
+                'warning: zero-width-space: 12',
+                '',
+            ].join('\r\n')
+            let want = [
+                { msg: '[w-html2docx WHtml2docx] image-size not fully applied: 3', fn: 'w-html2docx WHtml2docx', reason: 'warning', key: 'image-size' },
+                { msg: '[w-html2docx WHtml2docx] font not fully applied: com_error', fn: 'w-html2docx WHtml2docx', reason: 'warning', key: 'font' },
+                { msg: '[w-html2docx WHtml2docx] zero-width-space not fully applied: 12', fn: 'w-html2docx WHtml2docx', reason: 'warning', key: 'zero-width-space' },
+            ]
+            await withEnv({ W_FAKE_STDERR: sErr }, async () => {
+                let logs = []
+                let funLog = (msg, info) => {
+                    logs.push({ msg, ...info })
+                }
+                await okRun({ debug: true, funLog })
+                assert.strict.deepEqual(logs, want)
+
+                //debug非true: 不輸出, funLog與console.warn皆不呼叫
+                logs = []
+                let warns = []
+                let org = console.warn
+                console.warn = (...args) => {
+                    warns.push(args)
+                }
+                try {
+                    await okRun({ funLog })
+                    await okRun({ debug: 'true', funLog })
+                    await okRun(undefined)
+                    assert.strict.deepEqual([logs, warns], [[], []])
+
+                    //未給funLog: 由console.warn輸出
+                    await okRun({ debug: true })
+                    assert.strict.deepEqual(warns, want.map((v) => [v.msg]))
+                }
+                finally {
+                    console.warn = org
+                }
+
+                //funLog拋錯, 回傳拒絕: 不影響轉檔結果, 其後之警告仍輸出, 不留未處理之拒絕
+                let rejs = []
+                let onRej = (err) => {
+                    rejs.push(String(err))
+                }
+                process.on('unhandledRejection', onRej)
+                try {
+                    let keys = []
+                    await okRun({
+                        debug: true,
+                        funLog: (msg, info) => {
+                            keys.push(info.key)
+                            throw new Error('from funLog')
+                        }
+                    })
+                    await okRun({
+                        debug: true,
+                        funLog: async (msg, info) => {
+                            keys.push(info.key)
+                            throw new Error('from async funLog')
+                        }
+                    })
+                    assert.strict.deepEqual(keys, [...want, ...want].map((v) => v.key))
+                    await new Promise((resolve) => setImmediate(resolve))
+                }
+                finally {
+                    process.off('unhandledRejection', onRej)
+                }
+                assert.strict.deepEqual(rejs, [])
+            })
+
+            //轉檔失敗者不另輸出警告: 失敗訊息已含轉檔器之全部輸出
+            let logs = []
+            await withEnv({ W_FAKE_STDERR: 'warning: font: 1\r\n', W_FAKE_MODE: 'partial' }, async () => {
+                let c = await call(fpHtml, fpNew(), {
+                    debug: true,
+                    funLog: (msg) => {
+                        logs.push(msg)
+                    }
+                })
+                assert.ok(c.rejected === true && c.e.includes('warning: font: 1') && c.e.includes('stopped halfway'), 'should reject with the whole output')
+            })
+            assert.strict.deepEqual(logs, [])
         })
 
     })
@@ -1075,7 +1223,23 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             })
         }
 
-        it('R-OUT-01 逾時而轉檔器被結束: reject, 已存在之輸出檔內容不變, 已寫出一部分之暫存檔清掉', async function() {
+        it('R-OUT-01 轉檔器之失敗訊息以utf-8或系統字碼頁(舊版轉檔器)印出者, reject之訊息皆為原文', async function() {
+
+            //bsSys, 「找不到」之big5位元組, 不是合法之utf-8; 期望值以本機主控台字碼頁解碼, 字碼頁不在對照內之機器只驗utf-8
+            let label = { 950: 'big5', 936: 'gbk', 932: 'shift_jis', 949: 'euc-kr' }[execSync('chcp', { shell: 'cmd.exe', windowsHide: true, encoding: 'latin1' }).replace(/\D/g, '')]
+            let bsSys = Buffer.from('a7e4a4a3a8ec', 'hex')
+            let cases = [[Buffer.from('找不到', 'utf8'), '找不到']]
+            if (label) {
+                cases.push([bsSys, new TextDecoder(label).decode(bsSys)])
+            }
+            for (let [bs, want] of cases) {
+                let bsOut = Buffer.concat([Buffer.from('error: '), bs, Buffer.from('\r\n')])
+                let c = await withEnv({ W_FAKE_STDOUT64: bsOut.toString('base64') }, () => call(fpHtml, fpNew()))
+                assert.ok(c.rejected === true && c.e === `code[1]:\nerror: ${want}`, `should reject with the readable text: ${c.r} ${c.e}`)
+            }
+        })
+
+        it('R-OUT-01 轉檔器到時自行結束: reject而訊息可辨認為逾時, 已存在之輸出檔內容不變, 已寫出一部分之暫存檔清掉', async function() {
             let fd = newFd()
             let fpOld = path.join(fd, 'old.docx')
             fs.writeFileSync(fpOld, 'OLD')
@@ -1097,7 +1261,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             finally {
                 clearInterval(t)
             }
-            assert.ok(c.rejected === true && c.e !== msgNone && c.e !== msgWrite, 'should reject with the timeout text')
+            assert.ok(c.rejected === true && c.e.startsWith('code[1]:') && c.e.includes('error: TimeoutError: conversion exceeded 6000 ms'), `should reject with the timeout text: ${c.r} ${c.e}`)
             assert.ok(seen.has('PART'), 'the converter should have written a part before the timeout')
             assert.strict.equal(fs.readFileSync(fpOld, 'utf8'), 'OLD')
             assert.strict.deepEqual(fs.readdirSync(fd), ['old.docx'])
@@ -1274,15 +1438,31 @@ describe('WHtml2docx entry checks (fake converter)', function() {
                 assert.strict.deepEqual('invalid fpInHtml: must be an existing file', c1.e)
                 let c2 = await call(fpHtml, fpNew(), { fpInTemp: path.join(fdW, `${token}.docx`) })
                 assert.strict.deepEqual('invalid fpInTemp: must be an existing file', c2.e)
-                //上層資料夾名含<者通過入口檢測(只驗最末段)而建立失敗
-                let c3 = await call(fpHtml, path.join(fdW, 'out5', `${token}<`, 'x.docx'))
+                //建立輸出資料夾失敗(模擬: 建立該資料夾者一律拋錯)
+                let org = fs.mkdirSync
+                let c3 = null
+                fs.mkdirSync = function(p, ...args) {
+                    if (String(p).includes(token)) {
+                        throw Object.assign(new Error('EACCES'), { code: 'EACCES' })
+                    }
+                    return org.call(this, p, ...args)
+                }
+                try {
+                    c3 = await call(fpHtml, path.join(fdW, 'out5', token, 'x.docx'))
+                }
+                finally {
+                    fs.mkdirSync = org
+                }
                 assert.strict.deepEqual('can not create folder for fpOutDocx', c3.e)
+                //上層資料夾名含<者於入口即拒
+                let c5 = await call(fpHtml, path.join(fdW, 'out5', `${token}<`, 'x.docx'))
+                assert.strict.deepEqual('invalid fpOutDocx: must not contain a parent folder name with control characters or <>:"|?*', c5.e)
                 assert.strict.deepEqual(0, fk.runs().length)
                 //夾具外之輸出: 替身印error而離開碼0且不寫檔
                 let c4 = await call(fpHtml, path.join(fdOutside, 'x.docx'))
                 assert.strict.deepEqual('fpOutDocx was not generated', c4.e)
                 assert.strict.deepEqual(1, fk.runs().length)
-                for (let c of [c1, c2, c3, c4]) {
+                for (let c of [c1, c2, c3, c4, c5]) {
                     assert.ok(c.rejected === true && c.e.includes(token) === false, 'message should not echo the path')
                 }
             }

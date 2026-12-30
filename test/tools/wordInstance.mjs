@@ -58,16 +58,16 @@ async function waitWordGone(pids, ms = 20000) {
 }
 
 
-//listDisabledItems, Word之停用項目(HKCU\...\Word\Resiliency\DisabledItems), 回傳[{ name, fp }]; 無此機碼時為[]
+//listDisabledItems, Word之停用項目(HKCU\...\Word\Resiliency\DisabledItems), 回傳[{ sub, name, fp }]; 無此機碼時為[]
 //  why: 以taskkill結束開著文件之Word後, Word會將該文件列入停用項目, 此後開啟該檔即跳出可見之「上次開啟時發生嚴重錯誤」訊息框而停住(實測, 模板因此每次轉檔皆停住)
 //  值為REG_BINARY: 前12位元組為標頭(第5~8位元組為路徑之位元組數), 其後為UTF-16LE之路徑
-let keyDisabledItems = 'HKCU\\Software\\Microsoft\\Office\\16.0\\Word\\Resiliency\\DisabledItems'
+let keyResiliency = 'HKCU\\Software\\Microsoft\\Office\\16.0\\Word\\Resiliency'
 
 
-function listDisabledItems() {
+function readResiliency(sub, offset) {
     let out = ''
     try {
-        out = execFileSync('reg', ['query', keyDisabledItems], { encoding: 'latin1', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+        out = execFileSync('reg', ['query', `${keyResiliency}\\${sub}`], { encoding: 'latin1', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
     }
     catch (e) {
         return []
@@ -78,30 +78,44 @@ function listDisabledItems() {
         if (!m) {
             continue
         }
-        let b = Buffer.from(m[2], 'hex')
+        let b = Buffer.from(m[2], 'hex').subarray(offset)
         let n = b.length >= 12 ? b.readUInt32LE(4) : 0
         let fp = b.subarray(12, 12 + n).toString('utf16le')
         let i0 = fp.indexOf(String.fromCharCode(0)) //位元組數含結尾之空字元
-        rs.push({ name: m[1], fp: i0 >= 0 ? fp.slice(0, i0) : fp })
+        rs.push({ sub, name: m[1], fp: i0 >= 0 ? fp.slice(0, i0) : fp })
     }
     return rs
 }
 
 
-//clearDisabledItems, 只移除路徑位於fdRoot之下(本套件之模板與測試夾具)之停用項目, 回傳{ removed, failed }(刪除後重讀確認); 路徑在fdRoot以外者不動
+function listDisabledItems() {
+    return readResiliency('DisabledItems', 0)
+}
+
+
+//listStartupItems, Word開檔中之紀錄(...\Resiliency\StartupItems), 回傳形式同listDisabledItems
+//  why: 開檔中被強制結束者先留在此處, 下一個Word啟動時才轉為停用項目(實測), 故強制結束後只查停用項目會漏; 值之前28位元組為標頭(第5~8位元組為Word之行程代號), 其後同停用項目
+function listStartupItems() {
+    return readResiliency('StartupItems', 28)
+}
+
+
+//clearDisabledItems, 只移除路徑位於fdRoot之下(本套件之模板與測試夾具)之停用項目與開檔中之紀錄, 回傳{ removed, failed }(刪除後重讀確認); 路徑在fdRoot以外者不動
 function clearDisabledItems(fdRoot) {
     let root = fdRoot.toLowerCase().replace(/\//g, '\\').replace(/\\+$/, '') + '\\'
-    let rs = listDisabledItems().filter((v) => v.fp.toLowerCase().replace(/\//g, '\\').startsWith(root))
+    let list = () => [...listDisabledItems(), ...listStartupItems()]
+    let rs = list().filter((v) => v.fp.toLowerCase().replace(/\//g, '\\').startsWith(root))
     for (let v of rs) {
         try {
-            execFileSync('reg', ['delete', keyDisabledItems, '/v', v.name, '/f'], { windowsHide: true, stdio: 'ignore' })
+            execFileSync('reg', ['delete', `${keyResiliency}\\${v.sub}`, '/v', v.name, '/f'], { windowsHide: true, stdio: 'ignore' })
         }
         catch (e) {
             //重讀確認見下
         }
     }
-    let names = listDisabledItems().map((v) => v.name)
-    return { removed: rs.filter((v) => !names.includes(v.name)), failed: rs.filter((v) => names.includes(v.name)) }
+    let left = list().map((v) => `${v.sub}/${v.name}`)
+    let isLeft = (v) => left.includes(`${v.sub}/${v.name}`)
+    return { removed: rs.filter((v) => !isLeft(v)), failed: rs.filter(isLeft) }
 }
 
 
@@ -206,7 +220,11 @@ function runPsClient(script, fpStop, env = {}) {
     //stop, 通知結束並等待行程結束(逾時則結束其行程樹)
     let stop = async (ms = 30000) => {
         fs.writeFileSync(fpStop, '1')
-        let r = await Promise.race([done, sleep(ms).then(() => 'timeout')])
+        let timer = null
+        let r = await Promise.race([done, new Promise((resolve) => {
+            timer = setTimeout(() => resolve('timeout'), ms)
+        })])
+        clearTimeout(timer) //未清除者使node延後至其到時才結束
         if (r === 'timeout') {
             try {
                 execFileSync('taskkill', ['/F', '/T', '/PID', String(p.pid)], { windowsHide: true, stdio: 'ignore' })
@@ -437,4 +455,4 @@ async function startHoldServer(png) {
 }
 
 
-export { sleep, wordPids, isAutomationCmdline, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer }
+export { sleep, wordPids, isAutomationCmdline, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer }
