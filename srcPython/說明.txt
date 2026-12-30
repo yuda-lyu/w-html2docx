@@ -9,6 +9,8 @@
 
 4.建置環境須先安裝 pip install pyinstaller pywin32。2026-10-10 現行exe以Python 3.14.3 + PyInstaller 6.22.3 + pywin32 312建置
 
+5.原始碼分兩檔: htmlToDocx.py為本轉檔器; wordGuard.py為共通部分(時限與回收、文件開啟與另存之固定引數、後處理警告、輸出與結束), 不含本轉檔器之內容, 他套件之Word轉檔器可原檔複製使用。編譯時由PyInstaller自動併入, spec不必改
+
 8.編譯完產生../bin/htmlToDocx.exe，使用run.bat執行(測試版)，傳入的b64可將物件
 {
     'fpInSrc': 'input.html',           #來源html絕對路徑
@@ -20,27 +22,39 @@
     'imgHeightReserveLines': None,     #行格線模板之圖片下方預留格數(非負整數), 可省略, 省略或無效時不啟用
     'saveRetryCount': 5,               #另存遇暫時性衝突(見第12條)時之重試次數(不含首次), 非負整數, 可省略(或null), 省略或無效時為5, 0即不重試
     'saveRetryInterval': 300,          #重試之基準間隔毫秒(0至2147483647), 可省略(或null), 省略, 無效或超出範圍時為300; 每次實際等待為其乘以[1,2)之隨機倍率
+    'timeLimit': 1800000,              #時限毫秒, 自本程式開始起算, 大於0且至多2147483647, 可省略(或null), 省略, 0或無效時不限時, 見第13條
 }
 序列化成json字串再轉base64即可
 
-9.輸出約定: stdout與stderr皆為utf-8。成功時stdout印 success 且離開碼0；失敗時stdout印 error: 例外類別: 原因(如 error: com_error: (-2147221005, '無效的類別字串', None, None) 為Word未安裝) 且離開碼1。各調整步驟(字型、圖片縮放、行距、對齊、零寬空格)之例外只印至stderr不影響結果。任一步驟例外時仍會關閉已開啟之文件並結束Word
+9.輸出約定: stdout與stderr皆為utf-8。成功時stdout印 success 且離開碼0；失敗時stdout印 error: 例外類別: 原因(如 error: com_error: (-2147221005, '無效的類別字串', None, None) 為Word未安裝) 且離開碼1。任一步驟例外時仍會關閉已開啟之文件並結束Word
+五項後處理(字型font、圖片縮放image-size、清單間距list-spacing、對齊alignment、零寬空格zero-width-space)未能全部套用時不影響結果, 各於stderr至多印一行 warning: <步驟>: <未套用之處數或例外類別>, 不含文件內容、路徑與例外訊息
 圖片內嵌(見第11條)失敗時: stderr每行印一個無法解析之來源(unresolved linked picture: <SourceFullName>), stdout印 error: LinkedPictureError: N linked picture(s) can not be embedded ..., 離開碼1, 不產生輸出檔
 
-10.圖片最大寬高依圖片所在節之版心計算: 寬為版心寬×imgRatioWidthMax; 高預設為版心高×0.937043054427296×imgRatioHeightMax。
+10.圖片最大寬高依圖片所在節之版心(扣除邊界與裝訂邊, 兩頁併一張與書籍摺頁以單頁計)計算, 作用於整份內文之行內圖片與來源帶入之浮動圖片: 寬為版心寬×imgRatioWidthMax; 高預設為版心高×0.937043054427296×imgRatioHeightMax。
 有給imgHeightReserveLines且圖片所在節設有文件格線(docGrid之type為lines、linesAndChars或snapToChars)時, 高改為((每頁格數－預留格數)×行距－0.5)×imgRatioHeightMax,
 行距取模板該節之docGrid linePitch(Word COM無此屬性, 由模板之word/document.xml讀取), 每頁格數為floor(版心高÷行距); 預留格數不小於每頁格數時不啟用並印提示至stderr。
 2026-10-10 以Word 16.0.14334實測: 行內圖片段佔ceil(圖高÷行距)格; 由k格進位為k+1格之門檻多恰為k×行距, 行距20點時部分k提前至多0.25點, 故減0.5點
 
 11.圖片內嵌(2026-10-29, 審計md2docx-run01): Word匯入html時本機圖片(及http網址圖片)一律成連結圖(LinkFormat.SavePictureWithDocument=False), SaveAs2照存為外部連結(document.xml.rels為TargetMode="External", a:blip只有r:link), docx移他處或刪除原圖即成空框。
 複製進模板後(htmlToDocxCore)對InlineShapes與Shapes(浮動圖片)之連結圖逐一設SavePictureWithDocument=True並BreakLink(), 圖片存入docx(word/media, a:blip為r:embed); data URI之圖片本即內嵌。
+本機之.svg檔於斷開前檢查內容, 須為格式正確之XML且根元素為SVG命名空間之svg; 不合者(損壞, 空白, 不是SVG)不斷開, 與下述解析不到者同樣失敗(Word對損壞之SVG照樣能斷開連結, 存為破圖而不報錯)。
 斷開後仍為連結圖者(判斷依據: 讀得到LinkFormat.SourceFullName; 非連結圖讀取會拋例外)即Word解析不到之來源(圖檔不存在, 網址取不到, 正斜線絕對路徑或百分比編碼之路徑與file網址), 以LinkedPictureError失敗(見第9條), 在另存之前, 不產生輸出檔。
 Word 16實測可解析: 反斜線絕對路徑, 相對路徑原字(相對於html檔), file:///原字(不編碼); 不可解析: 正斜線絕對路徑(Word改寫為C://...), 百分比編碼之相對路徑, pathToFileURL()之file:///...%E9...(Word不解碼, 再編為%25E9...)。
 SVG以svg(向量)加Word自產之png預覽內嵌; png、jpg維持原位元組。
 
-12.另存之暫時性衝突重試(2026-11-27, 主控排程第439項): 兩個Word實例同時另存至同一資料夾時, 其一偶會於十餘毫秒內失敗, 回報「Word 無法儲存或建立此檔案」(com_error, excepinfo之scode為-2146823132; 與負載, 防毒無關: 兩實例約定同刻另存至同一資料夾時不重試之下最高三至六成輪次有一方失敗, 至不同資料夾0次; 失敗者隔0.2秒重存即成功)。
-htmlToDocxCore之SaveAs2改經saveAs2WithRetry: 僅對此一碼於同一份文件重試, 最多saveRetryCount次(預設5), 每次等待saveRetryInterval毫秒(預設300)乘以[1,2)之隨機倍率; 每次重試於stderr印一行 save retry k/n after N ms since SaveAs2 failed with -2146823132。
+12.另存之暫時性衝突重試(2026-11-27, 主控排程第439項): 兩個Word實例同時另存至同一資料夾時, 其一偶會於十餘毫秒內失敗, 回報「Word 無法儲存或建立此檔案」(com_error, excepinfo之scode為-2146823132; 與負載, 防毒無關: 兩實例約定同刻另存至同一資料夾時不重試之下最高三至六成輪次有一方失敗, 至不同資料夾0次; 失敗者隔0.2秒重存即成功)。同一情境另有少數回報「發生檔案錯誤」(scode為-2146822828, 2026-12-30於三輪各260次中見1次; 至不同資料夾260次中0次), 失敗當下無輸出檔, 隔0.1秒重存即成功。
+htmlToDocxCore之SaveAs2改經saveAs2WithRetry: 僅對此二碼於同一份文件重試, 最多saveRetryCount次(預設5), 每次等待saveRetryInterval毫秒(預設300)乘以[1,2)之隨機倍率; 每次重試於stderr印一行 save retry k/n after N ms since SaveAs2 failed with <當次之碼>。
 其他錯誤(含他種scode, 如輸出檔使用中-2146822935)不重試; 重試用盡仍失敗者拋出原例外(fail-closed, 離開碼1, stdout印 error: com_error: ... , 不產生輸出檔)。此碼亦見於磁碟已滿, 資料夾唯讀等持續性原因, 屆時重試用盡後照常失敗(預設多等約1.5至3秒)。
 測試: 無法以檔案鎖扮演此衝突(占住輸出檔得另兩種碼, 占住~WRD0000.tmp等暫存檔名Word改用他名而成功), 故以「輸出夾暫時拒絕建立檔案(icacls /deny, 同碼同訊息)」扮演, 另以兩個真實Word實例於同刻另存重現, 見test/WHtml2docx.test.mjs ⑥~⑨與test/tools/saveRetryProbe.py, saveRaceProbe.py。
+
+13.時限(timeLimit): 到時由監看執行緒回收Word, stdout印 error: TimeoutError: conversion exceeded <毫秒> ms, 離開碼1。監看不經COM, Word無回應時亦有效。
+只結束能確認為本程式所起(映像名WINWORD.EXE, 命令列含/Automation, 建立晚於本程式)且其中沒有他人文件之Word, stderr印 Word instance is terminated; 否則保留, stderr印 Word instance is kept since <理由>。
+結束後只清除本次所造成者: 登錄Word\Resiliency之StartupItems與DisabledItems中指向本次之檔者(留下者使下次開啟該檔時停在對話框), 以及~$檔與另存暫存檔。
+本程式被外部強制結束時無從回收, 其所起之Word會留下。
+
+14.結束方式: 印出結果後以os._exit結束, 不經直譯器之終止程序。結果已定且Word已結束而本程式仍未結束者, 10秒後由監看執行緒代為輸出並結束。
+
+15.測試(不需Word, 須有python與pywin32): test/unit-htmlToDocx.test.mjs, test/unit-wordGuard.test.mjs, 直接執行本夾之原始碼; 改完先跑這兩檔再編譯。
 本檔(htmlToDocx.py)以__name__為__main__才執行run(), 以模組載入時不執行(測試以python載入驗證saveAs2WithRetry與core)。
 
 ----------------------------------------------------------------------
