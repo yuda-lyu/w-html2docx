@@ -2,7 +2,7 @@
 
 本檔記載當前已開發功能之最新狀態(只記現況,過程寫入`sgud/exp/experience.md`),與`sgud/rule/rulebook.md`(藍圖)比對即知尚未做到者.接續工作時先讀本檔.
 
-最近更新:2026-12-31(dp2039c:共通檔`wordGuard.py`一併清除`DocumentRecovery`內本次所造成者).`package.json`之`version`為`1.0.114`,本次改動晚於該版,`dependencies.wsemi`為`^1.9.132`,`devDependencies.w-package-tools`為`^1.1.49`.
+最近更新:2027-01-01(轉檔失敗後不再留下 Word;共通檔`wordGuard.py`四套件換為同一版).`package.json`之`version`為`1.0.115`,本次改動晚於該版,`dependencies.wsemi`為`^1.9.135`,`devDependencies.w-package-tools`為`^1.1.49`.最近一次全套驗證:2027-01-01`npm test`為 257 passing、2 pending、0 failing(略過者為檔案符號連結之案,本機無建立權限).
 
 ## 輸出檔之寫出與就位(規則 R-OUT-01~05)
 
@@ -33,17 +33,17 @@
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
 | 取得 Word | `srcPython/htmlToDocx.py`之`htmlToDocx`以`wc.DispatchEx('Word.Application')`另起實例(原`Dispatch`會連上已在執行之 Word) | R-WORD-01 | 〈Word instance isolation〉① |
-| 收尾 | `closeOwnWord`:只關本行程之文件;`countOtherDocs`以物件身分盤點他人文件(含受保護檢視);有他人文件或無法判定時不 Quit;`Visible`/`DisplayAlerts`已移入`try` | R-WORD-02,03 | ③④ |
+| 收尾 |`closeOwnWord`只關本行程之文件(含開檔拋錯而其實已開啟者);`countOtherDocs`盤點他人文件(含受保護檢視),有他人文件時不 Quit 亦不結束;文件關不掉、Quit 拋錯、讀不到文件或實例失聯者由`WordGuard.recover`確認其結束,逾 30 秒未收尾完者由監看回收;正常者不另等 Word 之行程消失 | R-WORD-02,03,16 | ③④⑮,`unit-wordGuard`,`unit-htmlToDocx`|
 | 開檔 | 模板與來源唯讀開啟;`fpOut`即該輸入檔時可寫開啟(`isSamePath`;轉檔器本身行為未改,但`WHtml2docx`入口自 hd951 起已拒收輸出即輸入,見 R-INPUT-02,故此路徑只在直接執行轉檔器時可達) | R-WORD-04 | ②(同時,錯開 1.5 秒,交錯),⑤ |
 | 另存 | `saveAs2WithRetry`(h439):只對 scode `-2146823132`、`-2146822828`(兩個 Word 實例同時另存至同一資料夾之衝突)於同一份文件重試,預設 5 次,基準 300 毫秒乘[1,2)隨機倍率;用盡或他種錯誤拋出原例外(fail-closed).`WHtml2docx`之`opt.saveRetryCount`,`opt.saveRetryInterval`傳至轉檔器 | R-WORD-06 | ⑥⑦⑧⑨,〈save retry〉6 案 |
 | 時限 | 轉檔器依`timeLimit`自行計時(監看執行緒),到時結束自己所起之 Word,離開碼 1,stdout`error: TimeoutError: conversion exceeded <n> ms` | R-WORD-08 | 〈Word instance isolation〉⑩⑪⑬,`unit-wordGuard` |
 | 結束 Word 之前提 | 映像名、命令列含`/Automation`、建立晚於轉檔器三項皆合,且無他人文件視窗才結束;不合者不結束並於 stderr 寫明 | R-WORD-09,10 | ⑫,`unit-wordGuard` |
 | 強制結束後之清理 | `DisabledItems`、`StartupItems`與`DocumentRecovery`只刪本次所造成而指向本次三個檔之值並回讀,已空之`DocumentRecovery`子機碼一併移除;`~$`檔只刪本次產生者;輸出夾內 Word 自行命名之暫存檔(`~WR*.tmp`、`mso<16 進位>.tmp`)只刪結束前使用中而結束後不再使用者 | R-WORD-11 | ⑩⑪⑬,`unit-wordGuard` |
-| 開檔沒有開成 | `Documents.Open`回傳空值(完整路徑 261 字元以上)時拋出`WordOpenError`,訊息寫明路徑過長為常見原因,不含路徑;260 字元者為 Word 之「找不到您的檔案」 | R-WORD-16 | ③(d),`unit-wordGuard` |
+| 開檔拋錯或回傳空值 | 回傳空值(完整路徑 261 字元以上)時拋出`WordOpenError`,訊息寫明路徑過長為常見原因,不含路徑;260 字元者為 Word 之「找不到您的檔案」.拋錯而檔案其實已開啟者(實測字級 1638 點)由收尾關閉,原錯誤不變;他人先前已於同一實例開同名文件者不開檔 | R-WORD-10,16 | ③(d)⑮,`unit-wordGuard`,`unit-htmlToDocx`|
 | 最近使用清單 | `Documents.Open`、`SaveAs2`皆不列入 | R-WORD-12 | ⑭,`unit-htmlToDocx` |
 | 行程結束 | 釋放 COM 參照、沖出輸出後`os._exit`;另有 10 秒離開守衛 | R-WORD-13 | `unit-wordGuard` |
 | 巨集 | 開檔前`AutomationSecurity=3`,一律不執行 | R-WORD-14 | `unit-wordGuard`,`unit-htmlToDocx` |
-| 執行檔 | `bin/htmlToDocx.exe`為 dp2039c 重建者(sha256`eaa8e42dfd8f3cb575b57a1c8fb3f951e343478ad4cd99c47357bb31d4df8b22`,9891342 位元組);前版`63cd8c147b39…`(9888207,hw1792 之時限與回收,提交`89bb4bd`) | R-EXE-01 | `unit-binManifest` |
+| 執行檔 |`bin/htmlToDocx.exe`(sha256`1050fbcc24683e895df94dce04fd128db9cf3c86172b264a921397a63ec904b4`,9893138 位元組,2027-01-01 重建);前版`eaa8e42dfd8f…`(9891342,提交`bf637ef`) | R-EXE-01 |`unit-binManifest`|
 | 驗證法 | `test/tools/wordInstance.mjs`(可移植輔助)+`WHtml2docx.test`〈Word instance isolation〉與〈converter output〉(真 Word)+〈save retry〉、`unit-wordGuard`、`unit-htmlToDocx`(以假 Word 物件執行 python 原始碼,不需 Word) | — | 逐項改回皆轉紅 |
 
 ## 後處理(規則 R-POST-01、02)
@@ -71,7 +71,7 @@
 | 項目 | 現況 | 規則 | 測試 |
 | --- | --- | --- | --- |
 | 執行檔存放 | `bin/htmlToDocx.exe`為 dp2039c 重建者(sha256`eaa8e42dfd8f3cb5…`,9891342 位元組);前版`63cd8c147b39…`(9888207,時限與回收,提交`89bb4bd`)、`93151395ab40…`(9521895,另存重試,提交`b899f0a`)、`8bc802a9fb57…`(9521857,Word 實例隔離,提交`f0a400e`)、`b9d244e2ef64…`(9520499,圖片內嵌,提交`c9e7ea3`);`src/htmlToDocx.exe`保留舊版(舊版自主幹下載,不入 npm 包,不更新,sha256`9c763ac5…`) | R-BIN-05 | `unit-binManifest` |
-| 清單 | `bin/manifest.json`,pinned,1 檔(sha256`eaa8e42dfd8f…`,9891342),與`bin/htmlToDocx.exe`一致;`commit`欄須為含該執行檔之提交,於執行檔提交後填入,填入前自主幹下載會取得前版而雜湊不符 | R-BIN-02 | `unit-binManifest`(T2) |
+| 清單 | `bin/manifest.json`,pinned,1 檔(sha256`1050fbcc2468…`,9893138),與`bin/htmlToDocx.exe`一致;`commit`欄為含該執行檔之提交,換版時於執行檔提交並推出後重產 | R-BIN-02 | `unit-binManifest`(T2) |
 | 取得 | `src/ensureBins.mjs`轉呼叫 wsemi`fsEnsureBins`;`WHtml2docx`轉檔前經它取路徑;`WHtml2docx.ensureBins`供部署前預先取得;`autoDownloadFiles.mjs`為薄包裝 | R-BIN-03,06 | `api-ensureBins`,`WHtml2docx.test` |
 | 已移除 | `src/downloadFiles.mjs`(`fsDownloadFile`直連),`scripts/install.mjs`及`package.json`之`postinstall` | R-BIN-03 | `unit-binManifest`(無 postinstall) |
 | 忽略規則 | `.npmignore`:`/bin/*`,`!/bin/manifest.json`,`/bin-cache/`;不列`sgud`,`sgud/`隨 npm 包發布(R-SCOPE-03);`.gitignore`:`/bin-cache/` | R-BIN-01 | `unit-binManifest`(T1,S1/S5) |
@@ -103,6 +103,7 @@
 
 ## 已知缺口與待辦
 
+- JS 端後備時限結束轉檔器時,系統暫存夾內留下一個`_MEI*`(README〈已知限制〉);`execProcess`之`useTmpFolder`不採用(2027-01-01 裁定),因 Word 繼承轉檔器之`TEMP`,其自身之暫存檔會落入該專用夾並隨之被刪(feedback #32).
 - `\\?\C:\<檔名>`與`\\?\C:\<不存在之資料夾>\…`之`fpOutDocx`於入口被拒(`must be under a folder`):wsemi`fsChkFileTarget`之限制(`statSync('\\?\C:\')`回`EISDIR`),套件端(實測 Word 另存`\\?\<磁碟>:\`路徑本即失敗,實際可用範圍未減)不繞道,待 wsemi 處理(feedback).
 - `errTemp`(轉檔器 stdout/stderr)照舊附轉檔器原文,其中可能含路徑(非本輪四則訊息).
 - 模板內文含鎖定內容之內容控制項時(2026-12-30 裁定維持現狀:此類模板少見,逐段設定於段落多之文件會變慢,有使用端提出再做),字型對整份內文皆不套用(`Range.Font`設定不拋錯而無作用),現況為警告`font: 1`並寫入 README〈外部提供docx模板要點〉;改為逐段設定即可套用於控制項以外之文字(feedback #21).
@@ -114,7 +115,7 @@
 - 到時結束後未見自動復原檔:6 種時點與 2 種「他行程之 Word 亦在」之情境,`%APPDATA%\Microsoft\Word`皆沒有新增`*.asd`(每次開檔至結束約數秒,短於 Word 預設之自動儲存間隔 10 分鐘).時限設得較長而 Word 已自動儲存過者未驗;若有留下,本套件不刪除.
 - 轉檔器偶不結束(hx1761 見 1 次:輸出已寫好、Word 已結束而轉檔器仍在,約 75 次中 1 次):成因未明.現以`os._exit`與 10 秒離開守衛處理(R-WORD-13),重建後之執行檔連續轉檔 150 次中 0 次未結束.
 - 另存重試(h439)之限制:只對 scode `-2146823132`、`-2146822828` 重試;衝突機轉(兩實例同夾建立暫存檔之競態)為推論,無系統層(Procmon 類)證據;根本避開法為令並行轉檔之輸出分屬不同資料夾(README〈並行轉檔與另存重試〉).⑨ 與〈save retry〉須本機有 python 與 pywin32(無則略過並印出原因,不略過即全綠之前提).他三個 Word 套件(w-docx2html,w-docx-split,w-docx2pdf)之同形風險未實測(見 feedback 第 7 列).
-- Word 實例隔離之未實測格:使用者開著可見之互動 Word 時(不得開可見視窗,依 R-WORD-01 之機轉推論不受影響);轉檔中使用者自檔案總管開 docx 是否經 DDE 進入本行程之隱藏實例(若進入,R-WORD-02 見外來文件即不 Quit);`countOtherDocs`之「無法判定→保留實例」分支無法注入,只以讀碼驗證.
+- Word 實例隔離之未實測格:使用者開著可見之互動 Word 時(不得開可見視窗,依 R-WORD-01 之機轉推論不受影響);轉檔中使用者自檔案總管開 docx 是否經 DDE 進入本行程之隱藏實例(若進入,R-WORD-02 見外來文件即不 Quit);`countOtherDocs`讀不到文件者改以視窗判定,以替身驗過而未以真 Word 注入.
 - Word 實例隔離之已知限制(外審 hd408):他行程(舊寫法)先 Quit 本行程之實例,或取用本行程已開之同一文件物件時,本行程仍會失敗或關掉該文件,須對方改用`DispatchEx`(w-docx2html,w-docx-split,w-docx2pdf 由主控另派);盤點與 Quit 之間他人仍可連入;保留實例時之 stderr 提示 JS 端不轉出(`WHtml2docx`成功只回`ok`);`DispatchEx`本身於取得控制代碼前失敗時無從收尾.
 - `dist/w-html2docx.umd.js`仍是舊建置,發布時自動重新產製.
 - `docs/`(JSDoc 靜態站)未重新產製,屬發布流程.

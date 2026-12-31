@@ -193,6 +193,8 @@ error: TimeoutError: conversion exceeded 60000 ms
 
 轉檔器(`htmlToDocx.exe`)由後備時限或外部強制結束時，其所起之Word會留下，亦須自工作管理員結束。
 
+轉檔之成敗已定而Word關不掉(停在訊息視窗或沒有回應)者，不論`opt.timeout`，至多約30秒即由轉檔器結束所起之Word，回傳值或reject之原因維持該次轉檔原來者；其他程式在同一個Word內開了文件，或無法確認該Word為轉檔器所起者保留。
+
 ## 後處理之警告
 
 插入html內容後之五項處理(字型、圖片縮放、清單間距、對齊、零寬空格)未能全部套用時，仍產出檔案並回`ok`。須得知時給`opt.debug`為`true`，每項至多輸出一則警告；有給`opt.funLog`者以`funLog(msg, { fn, reason, key })`輸出，未給者以`console.warn`輸出：
@@ -214,7 +216,8 @@ error: TimeoutError: conversion exceeded 60000 ms
 - **上邊界為負值(固定位置)之模板**：圖片最大高度偏大，為該值之兩倍。請改用正值，或以`opt.imgRatioHeightMax`調小。
 - **UTF-16編碼之svg檔**：Word匯入後顯示為破圖，而轉檔仍回`ok`。請存為UTF-8。
 - **字型、圖片縮放、清單間距、對齊、零寬空格之處理未能全部套用時仍回`ok`**，見〈後處理之警告〉。
-- **Word可能留下之情形**：逾時而該Word另有他人之文件，或轉檔器被外部強制結束，見〈逾時〉。
+- **Word可能留下之情形**：該Word另有他人之文件，無法確認其為轉檔器所起，或轉檔器由後備時限或外部強制結束，見〈逾時〉。
+- **轉檔器由後備時限結束時**，系統暫存夾內會留下一個`_MEI`起首之資料夾，可自行刪除。
 - **輸出資料夾之完整路徑至多234字元**：Word之完整路徑上限為255字元，暫存檔名占20字元。
 - **html與模板之完整路徑至多259字元**：超過者Word無法開啟而reject，不產生輸出檔。恰為260字元時，訊息為Word之「找不到您的檔案」；更長時為`error: WordOpenError: Word returned no document and no reason, …`。請改用較短之路徑。
 
@@ -280,6 +283,11 @@ error: TimeoutError: conversion exceeded 60000 ms
 
 1. **html或模板之完整路徑達261字元以上者，reject字串含`error: WordOpenError: Word returned no document and no reason, …`**，不再含`AttributeError`。仍不產生輸出檔；依訊息字樣判斷者須改。長度之限制見〈已知限制〉。
 2. **`opt.debug`為`true`時，失敗而暫存檔刪不掉者輸出一則警告**(`key`為`temporary-file`)，見〈輸出檔之寫出〉。以`opt.funLog`依`key`分別處理警告者，須納入此值。
+
+本次調整(`1.0.115`之後的版本)：轉檔失敗後之Word。函式簽章、轉檔結果與成功時之回傳值不變。
+
+1. **轉檔失敗後不再留下Word**：改前於兩種情形會留下轉檔器所起之Word——Word停在訊息視窗而關不掉，以及Word開啟html或模板時回報錯誤而檔案其實已開啟(如字級極大者)；改後由轉檔器關閉該檔並結束Word，reject之原因不變。曾自行清除殘留之Word者可移除該步驟。
+2. **其他程式先前已在轉檔器所起之Word內開啟同名之文件者**：改前若為同一個檔，會把它改為唯讀並於結束時關閉，若為同名之他檔，Word會跳出視窗而停住；改後reject，原因為`a document with the same file name has already been opened in this Word instance by another client`，該文件不動，重試即可。
 
 ## 外部執行檔
 

@@ -63,6 +63,46 @@ describe('wordGuard(轉檔器之共通部分, 不啟動Word)', function() {
         assert.deepEqual(o.s_failed, { code: 1, out: ['error: X: y'], err: [], wordAlive: true, files: [] })
     })
 
+    //endOf, 收尾各情境之輸出與離開碼
+    let endOf = (state, err, wordAlive, files = []) => {
+        return { code: state === 'success' ? 0 : 1, out: [state], err, wordAlive, files }
+    }
+
+    it('R-WORD-02 收尾未能正常完成(文件關不掉, Quit拋錯)者: 結束本行程所起之Word並清其殘留, 結果文字與離開碼維持原來之成敗', function() {
+        assert.deepEqual(o['s_close-failed'], endOf('error: X: y', ['Word instance is terminated'], false)) //含~$out.docx之清除
+        assert.deepEqual(o['s_close-failed-success'], endOf('success', ['Word instance is terminated'], false))
+        assert.deepEqual(o['s_close-gone'], endOf('error: X: y', [], false)) //Word已不在者不需結束
+    })
+
+    it('R-WORD-02 收尾未能正常完成而不得結束者(內有他人文件, 行程未認定, 判斷中出錯): Word保留, stderr寫明, 結果文字不變', function() {
+        assert.deepEqual(o['s_close-foreign'], endOf('error: X: y', ['Word instance is kept since 1 document(s) opened by another client'], true))
+        assert.deepEqual(o['s_close-unidentified'], endOf('error: X: y', ['Word instance is kept since its process is not identified'], true))
+        assert.deepEqual(o['s_close-error'], endOf('error: X: y', ['Word instance can not be recovered: ZeroDivisionError'], true))
+    })
+
+    it('R-WORD-02 Quit已接受而仍有異狀者先等Word自行結束: 自行結束者隨即返回而不強制, 逾10秒仍在才結束; 行程未認定者不等待', function() {
+        assert.deepEqual(o['s_quit-exits'], endOf('error: X: y', ['waited briefly'], false))
+        assert.deepEqual(o['s_quit-stays'], endOf('error: X: y', ['Word instance is terminated', 'waited briefly'], false))
+        assert.deepEqual(o['s_quit-unidentified'], endOf('error: X: y', ['waited briefly'], true))
+        assert.deepEqual(o.closingDefaults, [10, 30])
+    })
+
+    it('R-WORD-02, 08 收尾之回收與到時合計只執行一次, 先到者算數: 回收中到時者照原結果, 到時在先者為逾時', function() {
+        assert.deepEqual(o['s_close-then-limit'], endOf('error: X: y', ['recovering', 'Word instance is terminated', 'recovered'], false))
+        assert.deepEqual(o['s_limit-then-close'], timeoutOf(300, ['recovering', 'Word instance is terminated', 'recovered'], false))
+        assert.deepEqual(o['s_limit-while-waiting'].out, timeoutOf(700, [], false).out)
+        assert.deepEqual(o['s_limit-while-waiting'].err.filter((v) => v !== 'waited briefly'), ['recovering', 'Word instance is terminated', 'recovered'])
+    })
+
+    it('R-WORD-02 收尾停住(Close, Quit或釋放COM物件不返回)者, 不論有無時限, 自結果已定起至多30秒即由監看回收並照原結果結束, 殘留清完才結束; 內有他人文件者保留; 上限內完成者不受影響', function() {
+        assert.deepEqual(o['s_hung-closing'], endOf('success', ['Word instance is terminated'], false))
+        assert.deepEqual(o['s_hung-closing-error'], endOf('error: X: y', ['Word instance is terminated'], false))
+        assert.deepEqual(o['s_hung-release'], endOf('success', ['Word instance is terminated'], false))
+        assert.deepEqual(o['s_hung-closing-foreign'], endOf('error: X: y', ['Word instance is kept since 1 document(s) opened by another client'], true))
+        assert.deepEqual(o['s_closing-in-time'], endOf('success', [], true))
+        assert.deepEqual(o['s_close-over'], endOf('error: X: y', ['recovering', 'Word instance is terminated', 'recovered'], false)) //收尾之回收進行中而逾上限者: 不重複回收, 亦不中斷它
+    })
+
     it('R-WORD-09 行程之認定: 映像名為WINWORD.EXE, 命令列含/Automation, 建立時刻晚於本轉檔器, 三者皆符才成立, 任一取不到即不符', function() {
         assert.deepEqual(o.judge, [
             '',
@@ -88,7 +128,7 @@ describe('wordGuard(轉檔器之共通部分, 不啟動Word)', function() {
     })
 
     it('R-WORD-10 他人文件之計數: 不計無文件之視窗, 輔助視窗與本行程所開者; 正在開啟之檔至多抵一個同名視窗', function() {
-        assert.deepEqual(o.foreign, [0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 2, 0])
+        assert.deepEqual(o.foreign, [0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 2, 0, 0])
         assert.deepEqual([o.windows, o.windowsAll, o.windowsOtherPid], [[[true, true, 'title of probe']], true, 0])
     })
 
@@ -175,6 +215,73 @@ describe('wordGuard(轉檔器之共通部分, 不啟動Word)', function() {
         for (let name of ['open-none', 'open-raised']) {
             assert.deepEqual(o[`s_${name}`], timeoutOf(700, ['Word instance is kept since 1 document(s) opened by another client'], true), name)
         }
+    })
+
+    //raisedOf, 開檔後之觀察值: 例外, 登記之視窗, 收尾時應關閉之文件, 列舉文件之次數, 等待之秒數, stderr, 正在開啟之登記, 所列視窗之行程, 開檔之次數, 登記之~$檔數
+    let raisedOf = (msg, hwnds, docs, calls, { sleeps = [], err = [], pids = [7], opens = 1 } = {}) => [msg, hwnds, docs, calls, sleeps, err, '', pids, opens, 0]
+    let msgOpened = 'a document with the same file name has already been opened in this Word instance by another client'
+
+    it('R-WORD-02, 16 開檔拋錯或回傳空值而文件其實已開啟: 原錯誤照拋, 其視窗登記為本行程者, 其文件供收尾關閉', function() {
+        assert.deepEqual(o.raised.opened, raisedOf('from Word', [1], ['own'], 1))
+        assert.match(o.raised['opened-none'][0], /^Word returned no document /)
+        assert.deepEqual(o.raised['opened-none'].slice(1), raisedOf('', [1], ['own'], 1).slice(1))
+        assert.deepEqual(o.raised['opened-new-window'], raisedOf('from Word', [5, 6], ['own'], 1)) //標題不顯示副檔名, 路徑大小寫不同
+        assert.deepEqual(o.raised.unidentified, raisedOf('from Word', [1], ['own'], 1, { pids: [null] })) //行程未認定者列全部行程之Word
+    })
+
+    it('R-WORD-02, 16 開檔拋錯而沒有該檔者: 不登記視窗, 收尾時不列舉文件(不作任何COM呼叫); 沒有文件之視窗不當成該檔', function() {
+        assert.deepEqual(o.raised['not-opened'], raisedOf('from Word', [], [], 0))
+        assert.deepEqual(o.raised['not-opened-blank'], raisedOf('from Word', [], [], 0))
+    })
+
+    it('R-WORD-02, 16 開檔前他人已於同一實例開了同名文件者: 不開檔而拋出明確之錯誤, 不登記亦不列舉文件; 他種檔名者照常開檔', function() {
+        for (let name of ['other-before', 'other-before-writable', 'other-before-no-ext']) {
+            assert.deepEqual(o.raised[name], raisedOf(msgOpened, [], [], 0, { opens: 0 }), name)
+        }
+        assert.deepEqual(o.raised['other-name-before'], raisedOf('', [1], [], 0))
+    })
+
+    it('R-WORD-02, 16 行程未認定者所列含其他Word之同名文件: 照常開檔, 只以視窗分辨; 所得為先前已開者拋錯而不登記', function() {
+        assert.deepEqual(o.raised['unidentified-ok'], raisedOf('', [1], [], 0, { pids: [null] }))
+        assert.deepEqual(o.raised['unidentified-is-other'], raisedOf(msgOpened, [], [], 0, { pids: [null] }))
+        assert.deepEqual(o.raised['unidentified-other'], raisedOf('from Word', [], [], 0, { pids: [null] }))
+        assert.deepEqual(o.raised['unidentified-other-and-opened'], raisedOf('from Word', [1], ['own'], 1, { pids: [null] }))
+    })
+
+    it('R-WORD-02, 10 他人之文件不認作本行程者: 開檔期間所開之同名文件, 拋錯之後才開之同一檔', function() {
+        assert.deepEqual(o.raised['other-during'], raisedOf('from Word', [], ['own'], 1)) //視窗無從分辨者不登記, 到時保留Word
+        assert.deepEqual(o.raised['other-name-during'], raisedOf('from Word', [], [], 0))
+        assert.deepEqual(o.raised['other-late'], raisedOf('from Word', [1], [], 1))
+    })
+
+    it('R-WORD-02 列舉文件失敗者有界重試(至多10次, 每次等0.5秒), 仍失敗者回傳空值而不拋錯', function() {
+        assert.deepEqual(o.raised.busy, raisedOf('from Word', [1], ['own'], 10, { sleeps: Array(9).fill(0.5) }))
+        assert.deepEqual(o.raised['busy-always'], raisedOf('from Word', [1], null, 10, { sleeps: Array(10).fill(0.5) }))
+    })
+
+    it('R-WORD-02, 16 開檔成功者只登記其視窗, 收尾時不列舉文件', function() {
+        assert.deepEqual(o.raised.ok, raisedOf('', [1], [], 0))
+        assert.deepEqual(o.raised['ok-again'], raisedOf('', [1, 1], [], 0))
+        assert.deepEqual(o.raised['ok-no-window'], raisedOf('', [], [], 0, { err: ['Word window is not identified: AttributeError'] }))
+    })
+
+    it('R-WORD-10, 16 開檔拋錯而文件其實已開啟, 其後到時: 該文件為本行程者而結束Word; 開檔前或拋錯後另有他人之同名文件者保留', function() {
+        let kept = timeoutOf(700, ['Word instance is kept since 1 document(s) opened by another client'], true)
+        assert.deepEqual(o['s_raised-opened'], timeoutOf(700, ['Word instance is terminated'], false))
+        assert.deepEqual(o['s_raised-opened-late'], kept)
+        assert.deepEqual(o['s_raised-before'], kept)
+    })
+
+    it('R-WORD-10 開檔期間到時: 新出現之同名視窗為本行程者, 結束Word', function() {
+        assert.deepEqual(o['s_opening-own'], timeoutOf(700, ['Word instance is terminated'], false))
+    })
+
+    it('R-WORD-10 視窗登記與「正在開啟」之取消之間恰逢判定者: 等登記完成才判定, 不多抵一個他人之同名視窗', function() {
+        assert.deepEqual(o['s_raised-registering'], endOf('error: X: y', ['Word instance is kept since 1 document(s) opened by another client'], true))
+    })
+
+    it('R-WORD-10 判定進行中才開始開檔者: 本行程隨後所開之文件不被當成他人者', function() {
+        assert.deepEqual(o['s_raised-judging'], endOf('error: X: y', ['Word instance is terminated'], false))
     })
 
     it('R-WORD-12 不列入最近使用清單: 另存與開檔之AddToRecentFiles皆為False; 可寫開啟者才登記~$檔', function() {
