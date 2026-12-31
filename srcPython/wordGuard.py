@@ -4,6 +4,7 @@
 #  規則與實測依據見sgud/rule/rulebook.md之R-WORD與R-POST
 import ctypes
 import os
+import re
 import sys
 import threading
 import time
@@ -202,14 +203,20 @@ def getOpenError(fp):
     return 0
 
 
+def isSaveTempName(fn):
+    #是否為Word於輸出檔同夾自行命名之暫存檔: 另存docx者如~WRD0001.tmp, 匯出pdf者如mso5EB0.tmp(mso加16進位, 實測), 不分大小寫
+    s = fn.lower()
+    return (s.startswith('~wr') and s.endswith('.tmp')) or re.fullmatch(r'mso[0-9a-f]+\.tmp', s) is not None
+
+
 def listSaveTemps(fp):
-    #fp同夾內使用中之Word另存暫存檔(~WRD0001.tmp等)
+    #fp同夾內使用中之Word另存暫存檔
     fd = os.path.dirname(os.path.abspath(fp))
     try:
         fns = os.listdir(fd)
     except OSError:
         return []
-    fps = [os.path.join(fd, fn) for fn in fns if fn.lower().startswith('~wr') and fn.lower().endswith('.tmp')]
+    fps = [os.path.join(fd, fn) for fn in fns if isSaveTempName(fn)]
     return [v for v in fps if getOpenError(v) == ERROR_SHARING_VIOLATION]
 
 
@@ -236,9 +243,24 @@ def parseStartupItem(b):
     return int.from_bytes(b[4:8], 'little'), parseDisabledItem(b[28:28 + n])
 
 
+def parseRecoveryItem(b):
+    #文件復原之紀錄(DocumentRecovery)之值: 第5至8位元組為Word之行程代號, 第9至12位元組為路徑之字數(UTF-16之單位數, 不含結尾), 第13位元組起為UTF-16LE之路徑, 其後為檔名與時刻等; 回傳(行程代號, 路徑), 形式不符為(0, '')
+    if not isinstance(b, bytes):
+        return 0, ''
+    n = int.from_bytes(b[8:12], 'little') * 2
+    if len(b) < 12 + n:
+        return 0, ''
+    try:
+        fp = b[12:12 + n].decode('utf-16-le')
+    except UnicodeDecodeError:
+        return 0, ''
+    return int.from_bytes(b[4:8], 'little'), fp
+
+
 class Resiliency:
     #Word於登錄之當機紀錄(HKCU\Software\Microsoft\Office\<版本>\Word\Resiliency): 只刪除本次強制結束所造成, 且指向本次之檔者
     #why: 實測(Word 16)開檔中被強制結束者, 留下StartupItems之值; 之後任一Word啟動時將其轉為DisabledItems之值, 此後開該檔即停在可見之對話框. 兩處皆須清除
+    #  已開啟文件而被強制結束者, 每份文件於DocumentRecovery留下一個子機碼(內為一個與子機碼同名之值); 使用者下次開啟Word時據以列出可復原之文件, 其內為與使用者無關之本次之檔, 故一併清除
 
     def __init__(self, version, reg=None):
         if reg is None:
@@ -263,8 +285,31 @@ class Resiliency:
             pass
         return rs
 
-    def find(self, pid, fps, namesBefore):
+    def listRecoveryKeys(self):
+        #DocumentRecovery下之各子機碼
+        rs = []
+        try:
+            with self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.key + 'DocumentRecovery') as k:
+                while True:
+                    try:
+                        rs.append('DocumentRecovery\\' + self.reg.EnumKey(k, len(rs)))
+                    except OSError:
+                        break
+        except OSError:
+            pass
+        return rs
+
+    def isEmptyKey(self, sub):
+        #機碼仍在而其內沒有子機碼與值; 已不在或讀不到者為否
+        try:
+            with self.reg.OpenKey(self.reg.HKEY_CURRENT_USER, self.key + sub) as k:
+                return self.reg.QueryInfoKey(k)[:2] == (0, 0)
+        except OSError:
+            return False
+
+    def find(self, pid, fps, namesBefore, keysBefore=()):
         #本次造成者: StartupItems為行程代號與路徑皆符合者, DisabledItems為本次開始後才有且路徑符合者(其值不帶行程代號)
+        #  DocumentRecovery為行程代號與路徑皆符合, 且其子機碼於本次開始後才有者. why: 新起之Word會接手已有之各筆, 把行程代號改為自己(實測), 只看代號與路徑則會誤刪使用者先前當機時同一檔所留者
         isOwn = lambda fp: fp != '' and any(isSameFilePath(fp, v) for v in fps)
         rs = []
         for name, value in self.read('StartupItems'):
@@ -274,13 +319,22 @@ class Resiliency:
         for name, value in self.read('DisabledItems'):
             if name not in namesBefore and isOwn(parseDisabledItem(value)):
                 rs.append(('DisabledItems', name))
+        for sub in self.listRecoveryKeys():
+            if sub in keysBefore:
+                continue
+            for name, value in self.read(sub):
+                p, fp = parseRecoveryItem(value)
+                if p == pid and isOwn(fp):
+                    rs.append((sub, name))
         return rs
 
-    def clean(self, pid, fps, namesBefore):
-        #刪除後回讀, 仍有者再刪(兩次之間他份Word啟動時會由前者轉為後者), 至多5次; 回傳仍留下之數
+    def clean(self, pid, fps, namesBefore, keysBefore=()):
+        #刪除後回讀, 仍有者再刪(兩次之間他份Word啟動時會由StartupItems轉為DisabledItems), 至多5次; 回傳仍留下之數
+        #  DocumentRecovery之子機碼於刪去本次之值後已空者一併移除, 尚有他人之值者保留; DocumentRecovery本身不移除(他份Word可能使用中)
+        keysOwn = []
         for i in range(5):
-            rs = self.find(pid, fps, namesBefore)
-            if len(rs) == 0:
+            rs = self.find(pid, fps, namesBefore, keysBefore)
+            if len(rs) == 0 and not any(self.isEmptyKey(sub) for sub in keysOwn):
                 return 0
             for sub, name in rs:
                 try:
@@ -288,10 +342,23 @@ class Resiliency:
                         self.reg.DeleteValue(k, name)
                 except OSError:
                     pass
-        return len(self.find(pid, fps, namesBefore))
+                if sub.startswith('DocumentRecovery\\') and sub not in keysOwn:
+                    keysOwn.append(sub)
+            for sub in keysOwn:
+                try:
+                    if self.isEmptyKey(sub):
+                        self.reg.DeleteKey(self.reg.HKEY_CURRENT_USER, self.key + sub)
+                except OSError:
+                    pass
+        return len(self.find(pid, fps, namesBefore, keysBefore)) + sum(self.isEmptyKey(sub) for sub in keysOwn)
 
 
 #----- 主體 -----
+
+
+class WordOpenError(Exception):
+    #Word沒有開啟文件而未回報原因
+    pass
 
 
 class WordGuard:
@@ -311,6 +378,7 @@ class WordGuard:
         self.fpSaving = ''
         self.ownerFiles = []
         self.namesDisabled = []
+        self.keysRecovery = []
         self.state = None
         self._attached = threading.Event()
         self._closed = threading.Event()
@@ -356,20 +424,27 @@ class WordGuard:
         self.version = str(app.Version)
         self.titleBase = str(app.Caption)
         self.namesDisabled = [name for name, value in Resiliency(self.version).read('DisabledItems')]
+        self.keysRecovery = Resiliency(self.version).listRecoveryKeys() #此時尚未開啟本次之檔, 已有者皆非本次所造成
         self.pid = pids[0]
         self.handle = kernel32.OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, self.pid)
 
     def openDoc(self, app, fp, readOnly):
-        #開啟文件並登記其視窗. 引數依序為FileName, ConfirmConversions, ReadOnly, AddToRecentFiles: 不列入最近使用清單(預設會擠掉使用者自己之項目)
+        #開啟文件並登記其視窗, 沒有開成者拋錯. 引數依序為FileName, ConfirmConversions, ReadOnly, AddToRecentFiles: 不列入最近使用清單(預設會擠掉使用者自己之項目)
+        #  Open可能不拋錯而回傳空值: 實測(Word 16)完整路徑259字元可開, 260字元拋「找不到您的檔案」, 261字元以上回傳空值; 訊息不含路徑
+        #  不論有無開成, 返回時皆取消「正在開啟」之登記(fpOpening): 沒有開成者(拋錯, 回傳空值)實例內沒有該檔之視窗(實測), 登記留著則其後到時會把他人所開之同名文件當成本行程者而結束Word
         if not readOnly:
             self._expectOwnerFile(fp)
         self.fpOpening = fp
-        doc = app.Documents.Open(fp, False, readOnly, False)
         try:
-            self.hwnds.append(doc.ActiveWindow.Hwnd)
-        except Exception as e:
-            note(f'Word window is not identified: {type(e).__name__}') #到時視為他人之文件而不結束
-        self.fpOpening = ''
+            doc = app.Documents.Open(fp, False, readOnly, False)
+            if doc is None:
+                raise WordOpenError('Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)')
+            try:
+                self.hwnds.append(doc.ActiveWindow.Hwnd)
+            except Exception as e:
+                note(f'Word window is not identified: {type(e).__name__}') #到時視為他人之文件而不結束
+        finally:
+            self.fpOpening = ''
         return doc
 
     def willSave(self, fp):
@@ -451,7 +526,7 @@ class WordGuard:
             note(f'Word instance is kept since {n} document(s) opened by another client')
             return
 
-        #temps, 另存中之暫存檔: 結束前被占用, 結束後不再被占用者即本行程所造成
+        #temps, 另存中之暫存檔(見isSaveTempName): 結束前被占用, 結束後不再被占用者即本行程所造成
         temps = listSaveTemps(self.fpSaving) if self.fpSaving != '' else []
 
         kernel32.TerminateProcess(self.handle, 1)
@@ -460,7 +535,7 @@ class WordGuard:
             return
         note('Word instance is terminated')
 
-        left = Resiliency(self.version).clean(self.pid, self.files, self.namesDisabled)
+        left = Resiliency(self.version).clean(self.pid, self.files, self.namesDisabled, self.keysRecovery)
         if left > 0:
             note(f'{left} resiliency item(s) can not be removed')
         for fp in self.ownerFiles + temps:

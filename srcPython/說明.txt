@@ -49,13 +49,18 @@ htmlToDocxCore之SaveAs2改經saveAs2WithRetry: 僅對此二碼於同一份文�
 
 13.時限(timeLimit): 到時由監看執行緒回收Word, stdout印 error: TimeoutError: conversion exceeded <毫秒> ms, 離開碼1。監看不經COM, Word無回應時亦有效。
 只結束能確認為本程式所起(映像名WINWORD.EXE, 命令列含/Automation, 建立晚於本程式)且其中沒有他人文件之Word, stderr印 Word instance is terminated; 否則保留, stderr印 Word instance is kept since <理由>。
-結束後只清除本次所造成者: 登錄Word\Resiliency之StartupItems與DisabledItems中指向本次之檔者(留下者使下次開啟該檔時停在對話框), 以及~$檔與另存暫存檔。
+結束後只清除本次所造成者: 登錄Word\Resiliency之StartupItems與DisabledItems中指向本次之檔者(留下者使下次開啟該檔時停在對話框), DocumentRecovery中指向本次之檔者(留下者使使用者下次開啟Word時看到與其無關之待復原文件), 以及~$檔與Word於輸出檔同夾自行命名之暫存檔(另存docx者~WR*.tmp, 匯出pdf者mso<16進位>.tmp)。
+DocumentRecovery之結構(2026-12-31, Word 16實測18筆皆同): 每份已開啟之文件一個子機碼, 名稱為8位16進位, 其內一個同名之REG_BINARY值。值之第1至4位元組為4, 第5至8位元組為Word之行程代號, 第9至12位元組為路徑之字數(不含結尾), 第13位元組起為UTF-16LE之完整路徑(大小寫同開檔時所給), 其後為檔名之字數與檔名, 時刻等; 總長為奇數。整數皆為低位元組在前。
+何時有: 文件開成後才有, 開檔期間到時者沒有(只有StartupItems)。模板與來源html各一筆; 另存後模板該筆移除, 改以新子機碼記輸出檔; 匯出pdf者只有輸入檔一筆, 沒有輸出檔; 未命名之新文件(未存檔)沒有。文件關閉或Word正常結束時由Word自行移除。
+被強制結束者留下; 其後任一Word啟動時接手行程已不在者, 把行程代號改為自己(子機碼名不變), 1秒內移除(以隱藏之自動化Word實測), DocumentRecovery已空者一併移除。故只看行程代號與路徑會把他人先前所留, 恰為同一檔者當成本次所造成, 認定行程當下(尚未開檔)已有之子機碼須排除。
 本程式被外部強制結束時無從回收, 其所起之Word會留下。
 
 14.結束方式: 印出結果後以os._exit結束, 不經直譯器之終止程序。結果已定且Word已結束而本程式仍未結束者, 10秒後由監看執行緒代為輸出並結束。
 
 15.測試(不需Word, 須有python與pywin32): test/unit-htmlToDocx.test.mjs, test/unit-wordGuard.test.mjs, 直接執行本夾之原始碼; 改完先跑這兩檔再編譯。
 本檔(htmlToDocx.py)以__name__為__main__才執行run(), 以模組載入時不執行(測試以python載入驗證saveAs2WithRetry與core)。
+
+16.開檔沒有開成(2026-12-31, Word 16實測): html與模板之完整路徑259字元可開, 260字元由Word拋出「找不到您的檔案」, 261字元以上Word不拋錯而回傳空值。回傳空值者由wordGuard.py之openDoc拋出WordOpenError, 訊息寫明路徑過長為常見原因而不含路徑, stdout印 error: WordOpenError: Word returned no document and no reason, ... , 離開碼1, 不產生輸出檔。
 
 ----------------------------------------------------------------------
 參考
