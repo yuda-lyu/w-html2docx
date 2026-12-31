@@ -23,10 +23,10 @@ def load(fp):
     return m
 
 
-def startHolder(args, fpHold=''):
-    #停住之子行程, 有給fpHold者占住該檔(他行程此時無法刪除); 印READY後停住至多60秒
-    code = 'import sys,time\nh = open(sys.argv[1], "r") if sys.argv[1] != "-" else None\nprint("READY", flush=True)\ntime.sleep(60)'
-    p = subprocess.Popen([sys.executable, '-I', '-c', code, fpHold or '-'] + args, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
+def startHolder(args, fpsHold=()):
+    #停住之子行程, 有給fpsHold者占住各檔(他行程此時無法刪除); 印READY後停住至多60秒
+    code = 'import sys,time\nhs = [open(v, "r") for v in sys.argv[1].split("|") if v != "-"]\nprint("READY", flush=True)\ntime.sleep(60)'
+    p = subprocess.Popen([sys.executable, '-I', '-c', code, '|'.join(fpsHold) or '-'] + args, stdout=subprocess.PIPE, creationflags=subprocess.CREATE_NO_WINDOW)
     p.stdout.readline()
     return p
 
@@ -59,7 +59,7 @@ def runScenario(name, fpWg, fd, pidWord):
     wg.listWordWindows = lambda pid=None: windowsOwn
     ms = 700
 
-    if name in ('own', 'foreign', 'image', 'cmdline', 'older', 'saving', 'gone'):
+    if name in ('own', 'foreign', 'image', 'cmdline', 'older', 'saving', 'saving-mso', 'gone'):
         if name == 'foreign':
             wg.listWordWindows = lambda pid=None: windowsOwn + [{'hwnd': 2, 'pid': 0, 'title': 'letter.docx - Word'}]
         if name == 'image':
@@ -71,6 +71,43 @@ def runScenario(name, fpWg, fd, pidWord):
             g._expectOwnerFile(fpTpl)
             g.willSave(fpOut)
             open(os.path.join(fd, '~$out.docx'), 'w').close()
+        if name == 'saving-mso':
+            g.willSave(fpOut) #同夾各檔由何者占住見SAVING_MSO_FILES
+        hang()
+    elif name in ('open-none', 'open-raised'):
+        #開檔沒有開成而於關閉期間到時: 他人於同一實例所開之同名文件不得當成本行程正在開啟者
+        app = Opener(None if name == 'open-none' else OSError('x'))
+        g.begin(ms, [fpTpl, fpOut])
+        attach()
+        g.hwnds = []
+        wg.listWordWindows = lambda pid=None: [{'hwnd': 2, 'pid': 0, 'title': 'tpl.docx - Word'}]
+        try:
+            g.openDoc(app, fpTpl, True)
+        except Exception:
+            pass
+        g.conclude('error: X: y')
+        hang()
+    elif name == 'recovery':
+        #文件復原之紀錄: 由認定行程起至到時清除止. 認定當下已有之KEY_BEFORE(他人先前所留, 行程代號已被新起之Word改為自己)不動, 其後才有之本次者移除
+        reg = FakeReg({'DisabledItems': {}, 'DocumentRecovery': {}, KEY_BEFORE: {'v': recoveryItem(pidWord, fpTpl)}})
+        real = wg.Resiliency
+        wg.Resiliency = lambda version: real(version, reg)
+        app = type('App', (), {'Version': '16.0', 'Caption': ''})()
+        wg.listWordWindows = lambda pid=None: [{'hwnd': 1, 'pid': pidWord, 'title': app.Caption}]
+        g.attach(app)
+        g.titleBase = 'Word'
+        g.hwnds = [1]
+        wg.listWordWindows = lambda pid=None: windowsOwn
+        for i, fp in enumerate((fpTpl, fpOut)):
+            reg.keys[f'DocumentRecovery\\0000000{i}'] = {'v': recoveryItem(pidWord, fp)}
+        recover = g._recover
+
+        def recoverAndTell():
+            recover()
+            wg.note(' '.join(sorted(reg.keys)))
+
+        g._recover = recoverAndTell
+        g.begin(ms, [fpTpl, fpOut])
         hang()
     elif name == 'unidentified':
         wg.ATTACH_GRACE = 0.3
@@ -125,14 +162,40 @@ def runScenario(name, fpWg, fd, pidWord):
     print('not reached')
 
 
+#saving-mso各檔於到時當下由何者占住: word為本行程所起之Word(結束後即釋放), other為他行程(結束後仍占住), 空字串為無人使用
+SAVING_MSO_FILES = {'mso5EB0.tmp': 'word', 'msoffice.tmp': 'word', 'mso1A2B.tmp': 'other', '~WRD0003.tmp': 'other', 'mso0C0C.tmp': ''}
+
+
+class Opener:
+    #Word之替身: Documents.Open回傳r, r為例外者拋出; during記下呼叫當下看守所登記之正在開啟之檔
+    def __init__(self, r, g=None):
+        self.r = r
+        self.g = g
+        self.during = []
+        self.Documents = self
+
+    def Open(self, *args):
+        if self.g is not None:
+            self.during.append(os.path.basename(self.g.fpOpening))
+        if isinstance(self.r, Exception):
+            raise self.r
+        return self.r
+
+
 def startScenario(name, fpWg, fdRoot):
     fd = os.path.join(fdRoot, name)
     os.makedirs(fd, exist_ok=True)
-    fpHold = ''
+    fpHold = []
+    other = None
     if name == 'saving':
-        fpHold = os.path.join(fd, '~WRD0001.tmp')
+        fpHold = [os.path.join(fd, '~WRD0001.tmp')]
         for fn in ('~WRD0001.tmp', '~WRD0002.tmp', '~$tpl.docx'):
             open(os.path.join(fd, fn), 'w').close()
+    if name == 'saving-mso':
+        for fn in SAVING_MSO_FILES:
+            open(os.path.join(fd, fn), 'w').close()
+        fpHold = [os.path.join(fd, fn) for fn, by in SAVING_MSO_FILES.items() if by == 'word']
+        other = startHolder([], [os.path.join(fd, fn) for fn, by in SAVING_MSO_FILES.items() if by == 'other'])
 
     #word, 替身: 'older'須早於轉檔器建立, 其餘須晚於轉檔器建立, 故由轉檔器之行程先起, 再起替身並把其代號交給它
     args = [] if name == 'cmdline' else ['/Automation']
@@ -146,7 +209,7 @@ def startScenario(name, fpWg, fdRoot):
     t0 = time.monotonic()
     p.stdin.write(f'{word.pid}\n')
     p.stdin.flush()
-    return {'name': name, 'p': p, 'word': word, 'fd': fd, 't0': t0}
+    return {'name': name, 'p': p, 'word': word, 'other': other, 'fd': fd, 't0': t0}
 
 
 def endScenario(s):
@@ -162,6 +225,9 @@ def endScenario(s):
     if alive:
         s['word'].kill()
     s['word'].wait()
+    if s['other'] is not None:
+        s['other'].kill()
+        s['other'].wait()
     return {'code': 'hung' if hung else s['p'].returncode, 'out': out.splitlines(), 'err': err.splitlines(), 'wordAlive': alive, 'files': sorted(os.listdir(s['fd']))}
 
 
@@ -169,6 +235,7 @@ def endScenario(s):
 
 
 class FakeReg:
+    #keys為{Resiliency下之機碼路徑: {值名: 內容}}, denied為刪除時被拒之值名或機碼路徑
     HKEY_CURRENT_USER = 'HKCU'
     KEY_SET_VALUE = 2
 
@@ -177,12 +244,35 @@ class FakeReg:
         self.onDelete = onDelete
         self.denied = denied
 
+    def find(self, root, sub):
+        base = 'Software\\Microsoft\\Office\\16.0\\Word\\Resiliency\\'
+        k = sub[len(base):]
+        if root != 'HKCU' or not sub.startswith(base) or k not in self.keys:
+            raise FileNotFoundError(2, 'x')
+        return k
+
+    def subs(self, k):
+        #只列直接之子機碼
+        return [v[len(k) + 1:] for v in self.keys if v.startswith(k + '\\') and '\\' not in v[len(k) + 1:]]
+
     @contextlib.contextmanager
     def OpenKey(self, root, sub, reserved=0, access=1):
-        k = sub.split('\\')[-1]
-        if root != 'HKCU' or not sub.startswith('Software\\Microsoft\\Office\\16.0\\Word\\Resiliency\\') or k not in self.keys:
-            raise FileNotFoundError(2, 'x')
-        yield k
+        yield self.find(root, sub)
+
+    def EnumKey(self, k, i):
+        if i >= len(self.subs(k)):
+            raise OSError(259, 'x')
+        return self.subs(k)[i]
+
+    def QueryInfoKey(self, k):
+        return len(self.subs(k)), len(self.keys[k]), 0
+
+    def DeleteKey(self, root, sub):
+        #同winreg: 有子機碼者拒絕, 有值者連同其值一併移除
+        k = self.find(root, sub)
+        if k in self.denied or len(self.subs(k)) > 0:
+            raise PermissionError(5, 'x')
+        del self.keys[k]
 
     def EnumValue(self, k, i):
         kvs = list(self.keys[k].items())
@@ -208,6 +298,21 @@ def startupItem(pid, fp):
     return (1).to_bytes(4, 'little') + pid.to_bytes(4, 'little') + bytes(16) + len(b).to_bytes(4, 'little') + b
 
 
+KEY_BEFORE = 'DocumentRecovery\\0000BEF0'
+
+
+def recoveryHead(pid, fp, more=0):
+    #至路徑為止, 其長度欄為路徑之字數加more
+    b = fp.encode('utf-16-le', 'surrogatepass')
+    return (4).to_bytes(4, 'little') + pid.to_bytes(4, 'little') + (len(b) // 2 + more).to_bytes(4, 'little') + b
+
+
+def recoveryItem(pid, fp):
+    #同真Word所寫(實測): 其後為檔名之字數與檔名, 再後為時刻等; 總長為奇數
+    fn = fp.split('\\')[-1]
+    return recoveryHead(pid, fp) + len(fn).to_bytes(4, 'little') + fn.encode('utf-16-le') + bytes(1301)
+
+
 #----- 主程式 -----
 
 
@@ -216,7 +321,7 @@ def main(fpWg, fdRoot):
     os.makedirs(fdRoot, exist_ok=True)
     res = {}
 
-    ss = [startScenario(name, fpWg, fdRoot) for name in ('own', 'foreign', 'image', 'cmdline', 'older', 'saving', 'gone', 'unidentified', 'recover-error', 'no-limit', 'finished-before', 'failed', 'expired-while-closing', 'hung-after-word-gone', 'hung-after-word-gone-error', 'hung-while-word-alive')]
+    ss = [startScenario(name, fpWg, fdRoot) for name in ('own', 'foreign', 'image', 'cmdline', 'older', 'saving', 'saving-mso', 'gone', 'open-none', 'open-raised', 'recovery', 'unidentified', 'recover-error', 'no-limit', 'finished-before', 'failed', 'expired-while-closing', 'hung-after-word-gone', 'hung-after-word-gone-error', 'hung-while-word-alive')]
 
     #getTimeLimit
     res['timeLimit'] = [wg.getTimeLimit(v) for v in (None, 0, -1, True, '5', [], float('nan'), float('inf'), 2147483648, 0.5, 5, 2147483647)]
@@ -246,6 +351,22 @@ def main(fpWg, fdRoot):
     res['openArgs'] = [v[1:] for v in app.Open.args]
     res['openHwnds'] = g.hwnds
     res['openOwnerFiles'] = [n1, [os.path.basename(v) for v in g.ownerFiles], g.fpOpening]
+
+    #openDoc: 沒有開成者(Open回傳空值, 拋錯)之例外, stderr, 開啟當下與其後之登記; fp帶資料夾名, 供驗訊息不含路徑
+    def openWith(r, readOnly):
+        g = wg.WordGuard()
+        app = Opener(r, g)
+        err = io.StringIO()
+        e1 = None
+        with contextlib.redirect_stderr(err):
+            try:
+                g.openDoc(app, os.path.join(fdRoot, 'secret-folder', 'c.docx'), readOnly)
+            except Exception as e:
+                e1 = e
+        return {'type': type(e1).__name__, 'msg': str(e1), 'same': e1 is r, 'err': err.getvalue().splitlines(), 'during': app.during, 'after': g.fpOpening, 'hwnds': g.hwnds}
+
+    res['openNone'] = [openWith(None, v) for v in (True, False)]
+    res['openRaised'] = openWith(OSError('from Word'), True)
 
     #attach: 設定值; 認定失敗不影響轉檔
     err = io.StringIO()
@@ -333,6 +454,17 @@ def main(fpWg, fdRoot):
     res['samePath'] = [wg.isSameFilePath(a, b) for a, b in ((fpA, fpA.upper()), (fpA, fpA.replace('\\', '/')), (fpA, fpB), (os.path.join(fdRoot, 'x', '..', 'held.tmp'), fpA))]
     res['listSaveTempsNoFolder'] = wg.listSaveTemps(os.path.join(fdRoot, 'none', 'x.docx'))
 
+    #另存暫存檔之名稱: 各檔皆由本行程占住, 列出者即為名稱符合者; 其後釋放, 無人使用者一個都不列
+    fdN = os.path.join(fdRoot, 'names')
+    os.makedirs(fdN, exist_ok=True)
+    namesYes = ['~WRD0001.tmp', '~wrl0002.TMP', 'mso5EB0.tmp', 'MSOa9b4.TMP', 'mso0.tmp', 'mso0123456789abcdef.tmp']
+    namesNo = ['mso.tmp', 'msoffice.tmp', 'mso12.tmp.docx', 'mso12.tmpx', 'mso12_tmp', 'mso12g.tmp', 'mso-12.tmp', 'mso 12.tmp', '~mso12.tmp', 'xmso12.tmp', 'mso12', 'mso12.docx', 'mso\uff11\uff12.tmp', 'm\u017fo34.tmp', 'WRD0001.tmp', '~WRD0001.docx', 'o.pdf']
+    hs = [open(os.path.join(fdN, fn), 'w') for fn in namesYes + namesNo]
+    rs = [os.path.basename(v) for v in wg.listSaveTemps(os.path.join(fdN, 'o.pdf'))]
+    for h in hs:
+        h.close()
+    res['saveTempNames'] = {'files': len(os.listdir(fdN)) == len(namesYes) + len(namesNo), 'missed': [v for v in namesYes if v not in rs], 'wrong': [v for v in rs if v not in namesYes], 'released': wg.listSaveTemps(os.path.join(fdN, 'o.pdf'))}
+
     #登錄: 值之解析, 認定與清理
     res['parseDisabled'] = [wg.parseDisabledItem(v) for v in (disabledItem('C:\\a\\\u4e2d.docx'), b'', b'123', 'text', None, disabledItem(''))]
     res['parseStartup'] = [wg.parseStartupItem(v) for v in (startupItem(4321, 'C:\\a\\b.docx'), b'', disabledItem('C:\\a')[:20], None)]
@@ -364,6 +496,41 @@ def main(fpWg, fdRoot):
     reg = FakeReg({})
     res['regNoKey'] = wg.Resiliency('16.0', reg).clean(10, [A, B], [])
     res['regOtherVersion'] = wg.Resiliency('15.0', FakeReg(keysNew())).clean(10, [A, B], [])
+
+    #登錄之文件復原紀錄: items為{子機碼: {值名: 內容}}, 回傳[仍留下之數, 清理後之各子機碼與其值名, DocumentRecovery與他處之值是否仍在]
+    C = 'C:\\a\\\u4e2d \u6587.docx'
+
+    def cleanRecovery(items, **kp):
+        reg = FakeReg({'StartupItems': {'s': startupItem(11, A)}, 'DisabledItems': {'d': disabledItem(X)}, 'DocumentRecovery': {}, **{f'DocumentRecovery\\{k}': v for k, v in items.items()}}, **kp)
+        left = wg.Resiliency('16.0', reg).clean(10, [A, B, C], [])
+        kept = {k.split('\\', 1)[1]: sorted(v) for k, v in reg.keys.items() if '\\' in k}
+        return [left, kept, 'DocumentRecovery' in reg.keys and len(reg.keys['StartupItems']) == 1 and len(reg.keys['DisabledItems']) == 1]
+
+    res['recOwn'] = cleanRecovery({'own-a': {'own-a': recoveryItem(10, A)}, 'own-b': {'own-b': recoveryItem(10, B.upper())}, 'own-c': {'own-c': recoveryItem(10, C)}})
+    res['recOthers'] = cleanRecovery({
+        'own': {'own': recoveryItem(10, A)},
+        'other-pid': {'v': recoveryItem(11, A)},
+        'other-file': {'v': recoveryItem(10, X)},
+        'other-name': {'v': recoveryItem(10, A + 'x')},
+        'no-value': {},
+    })
+    res['recShapes'] = cleanRecovery({
+        'own': {'own': recoveryItem(10, A)},
+        'empty': {'v': b''},
+        'short': {'v': recoveryItem(10, A)[:11]},
+        'no-path': {'v': recoveryItem(10, '')},
+        'length-over': {'v': recoveryHead(10, A, 5)},
+        'length-huge': {'v': recoveryHead(10, A, 0x7fffff00)},
+        'odd-bytes': {'v': recoveryHead(10, A)[:-1]},
+        'bad-utf16': {'v': recoveryHead(10, A + '\udc00')},
+        'nul-in-path': {'v': recoveryHead(10, A + '\0')},
+        'text': {'v': A},
+        'number': {'v': 10},
+        'none': {'v': None},
+    })
+    res['recMixed'] = cleanRecovery({'mixed': {'own': recoveryItem(10, A), 'other': recoveryItem(11, X)}, 'nested': {'own': recoveryItem(10, B)}, 'nested\\deep': {}})
+    res['recDeniedValue'] = cleanRecovery({'own': {'v-own': recoveryItem(10, A)}, 'own2': {'own2': recoveryItem(10, B)}}, denied=('v-own',))
+    res['recDeniedKey'] = cleanRecovery({'own': {'own': recoveryItem(10, A)}, 'own2': {'own2': recoveryItem(10, B)}}, denied=('DocumentRecovery\\own',))
 
     for s in ss:
         res['s_' + s['name']] = endScenario(s)

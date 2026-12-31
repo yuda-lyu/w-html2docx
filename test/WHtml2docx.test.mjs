@@ -11,7 +11,7 @@ import { setBinEnv } from './tools/binEnv.mjs'
 import { genPng, genTallPng, genGridTemplate, genFigureHtml, getImgHeights, getFigurePages } from './tools/imgHeightFixture.mjs'
 import { LINK_CASES, genLinkCases, genHtml, genLinkHtml, getDocxPictures } from './tools/imgLinkFixture.mjs'
 import { genGutterTpl, genCoverTpl, genLockedTpl, getPictureSizes } from './tools/tplFixture.mjs'
-import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer } from './tools/wordInstance.mjs'
+import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, listRecoveryItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer } from './tools/wordInstance.mjs'
 
 
 function isWindows() {
@@ -720,6 +720,16 @@ describe('WHtml2docx Word instance isolation', function() {
         return genPage(name, `<h1>Word instance ${name}</h1><p>hold</p><p><img src="${url}"></p>`)
     }
 
+    //longPath, 於fd之下(必要時加一層資料夾)取完整路徑恰為n字元之檔名(單一名稱至多200餘字元), 其資料夾先建立
+    let longPath = (fd, n, ext) => {
+        let rest = n - fd.length - ext.length
+        let fdSub = rest > 200 ? path.join(fd, 's'.repeat(100)) : fd
+        fs.mkdirSync(fdSub, { recursive: true })
+        let fp = path.join(fdSub, 'x'.repeat(n - fdSub.length - 1 - ext.length) + ext)
+        assert.strict.deepEqual(n, fp.length)
+        return fp
+    }
+
     //conv, 轉檔並回傳{ ok, err, fpOut }, 不拋錯
     let conv = async (fpHtml, name) => {
         let fpOut = path.join(fdOut, `${name}.docx`)
@@ -757,12 +767,12 @@ describe('WHtml2docx Word instance isolation', function() {
         return wordPids().filter((v) => !pre.includes(v))
     }
 
-    //assertHeldIntact, H於轉檔後仍在, 其後連續2次讀取皆為文件數1且未存文字不變, 自始無讀取失敗
+    //assertHeldIntact, H於轉檔後仍在, 其後連續2次讀取皆為文件數不變且未存文字不變, 自始無讀取失敗
     let assertHeldIntact = async (h) => {
         let i = h.lines.length
         for (let k = 0; k < 2; k++) {
             let { i: j, line } = await h.waitLine(/^(DOCS|ERR)/, i)
-            assert.strict.deepEqual(`DOCS 1 ${h.text}`, line)
+            assert.strict.deepEqual(`DOCS ${h.docs} ${h.text}`, line)
             i = j + 1
         }
         assert.strict.deepEqual([], h.lines.filter((v) => /^(ERR|STDERR|SPAWNERR)/.test(v)))
@@ -989,6 +999,20 @@ describe('WHtml2docx Word instance isolation', function() {
                 assert.strict.deepEqual(1, rb.status, `${rb.status} ${rb.stdout} ${rb.stderr}`)
                 assert.strict.deepEqual(true, rb.stdout.startsWith('error: ') && rb.stdout.includes(fn), rb.stdout)
                 assert.strict.deepEqual(false, fs.existsSync(inp.fpOut))
+                await assertHeldIntact(h)
+            }
+
+            //(d)html或模板之完整路徑過長(R-WORD-16): Word不拋錯而回傳空值, 回報明確之原因(不含路徑); 259字元者可轉檔
+            let msgTooLong = 'WordOpenError: Word returned no document and no reason, a common cause is that the full path is too long (Word opens paths of up to 259 characters)'
+            let fpHtmlOk = genPage('long-src', '<p>Word instance long path</p>')
+            for (let [key, n, ok] of [['fpInSrc', 259, true], ['fpInSrc', 261, false], ['fpInTemp', 259, true], ['fpInTemp', 261, false]]) {
+                let isSrc = key === 'fpInSrc'
+                let fp = longPath(path.join(fdTmp, 'long'), n, isSrc ? '.html' : '.docx')
+                fs.copyFileSync(isSrc ? fpHtmlOk : base.fpInTemp, fp)
+                let fpOut = path.join(fdOut, `long-${key}-${n}.docx`)
+                let rd = await WHtml2docx(isSrc ? fp : fpHtmlOk, fpOut, isSrc ? {} : { fpInTemp: fp }).then((v) => v, (e) => String(e))
+                assert.strict.deepEqual(ok ? 'ok' : `code[1]:\nerror: ${msgTooLong}`, rd, `${key} ${n}`)
+                assert.strict.deepEqual(ok, fs.existsSync(fpOut), `${key} ${n}`)
                 await assertHeldIntact(h)
             }
 
@@ -1301,23 +1325,27 @@ describe('WHtml2docx Word instance isolation', function() {
         await assertNoVisible(iw)
     })
 
-    //leftAt, 指向fd之下各檔之停用項目與開檔中之紀錄(強制結束所留者)
+    //leftAt, 指向fd之下各檔之停用項目, 開檔中之紀錄與文件復原紀錄(強制結束所留者); 須於起其他Word之前列出(見listRecoveryItems)
     let leftAt = (fd) => {
-        return [...listDisabledItems(), ...listStartupItems()].filter((v) => v.fp.toLowerCase().startsWith(fd.toLowerCase()))
+        return [...listDisabledItems(), ...listStartupItems(), ...listRecoveryItems()].filter((v) => v.fp.toLowerCase().startsWith(fd.toLowerCase()))
     }
 
-    it('⑩時限到時(R-WORD-08, 09, 11): Word停在匯入中時, 轉檔器結束自己所起之Word並reject可辨認為逾時之訊息; 他行程之Word不受影響, 原有之輸出檔不變, 不留暫存檔與停用項目, 模板隨即可再轉檔', async function() {
+    it('⑩時限到時(R-WORD-08, 09, 11): Word停在匯入中時, 轉檔器結束自己所起之Word並reject可辨認為逾時之訊息; 他行程之Word(正開啟同一模板)與其文件復原紀錄不受影響, 原有之輸出檔不變, 不留暫存檔, 停用項目與文件復原紀錄, 模板隨即可再轉檔', async function() {
         this.timeout(240000)
         let iw = watch.lines.length
-        let h = await startHeldWord(fpStopOf('held10'))
-        let srv = await startHoldServer(png)
         let fdT = path.join(fdTmp, 'timeout')
         fs.mkdirSync(fdT, { recursive: true })
         let fpT = path.join(fdT, 'tpl.docx')
         fs.copyFileSync(path.resolve('./src/tmp.docx'), fpT)
+
+        //他行程之Word唯讀開啟同一模板: 其文件復原紀錄(路徑同, 行程代號不同)於轉檔器清理時須保留
+        let h = await startHeldWord(fpStopOf('held10'), { fpRead: fpT })
+        let rec0 = listRecoveryItems()
+        let srv = await startHoldServer(png)
         let fpOut = path.join(fdT, 'out.docx')
         fs.writeFileSync(fpOut, 'OLD')
         try {
+            assert.strict.deepEqual([[Number(h.pid), fpT]], rec0.map((v) => [v.pid, v.fp]))
             let p = conv2(genHoldHtml('timeout/hold', srv.url), fpOut, { fpInTemp: fpT, timeout: 8000 })
             assert.strict.deepEqual(true, await untilHold(srv, p), 'conversion ended before Word requested the picture')
             let mine = newPids().filter((v) => v !== h.pid)
@@ -1332,23 +1360,24 @@ describe('WHtml2docx Word instance isolation', function() {
             assert.strict.deepEqual([], await waitWordGone(mine))
             await assertHeldIntact(h)
 
-            //規格: 原有之輸出檔不變, 不留暫存檔(wh2d-*, ~$*), 不留停用項目
+            //規格: 原有之輸出檔不變, 不留暫存檔(wh2d-*, ~$*), 不留停用項目與開檔中之紀錄; 文件復原紀錄只剩他行程之Word原有者
             assert.strict.deepEqual(['hold.html', 'out.docx', 'tpl.docx'], fs.readdirSync(fdT).sort())
             assert.strict.deepEqual('OLD', fs.readFileSync(fpOut, 'utf8'))
-            assert.strict.deepEqual([], leftAt(fdT))
+            assert.strict.deepEqual(rec0, listRecoveryItems())
+            assert.strict.deepEqual([], leftAt(fdT).filter((v) => v.pid !== Number(h.pid)))
 
             //規格: 同一模板與同一來源隨即可再轉檔成功
             srv.release()
             let r2 = await conv2(path.join(fdT, 'hold.html'), fpOut, { fpInTemp: fpT })
             assert.strict.deepEqual({ ok: true, err: '' }, r2)
             assert.strict.deepEqual(true, getDocumentXml(fpOut).includes('Word instance timeout/hold'))
-            assert.strict.deepEqual([], leftAt(fdT))
         }
         finally {
             await srv.close()
             await h.stop()
         }
         assert.strict.deepEqual([], await waitWordGone(newPids()))
+        assert.strict.deepEqual([], leftAt(fdT))
         await assertNoVisible(iw)
     })
 
@@ -1415,7 +1444,7 @@ describe('WHtml2docx Word instance isolation', function() {
         assert.strict.deepEqual([1, 'error: TimeoutError: conversion exceeded 10000 ms'], [c.code, c.stdout.trim()], c.stderr.slice(-600))
         assert.strict.deepEqual(true, c.stderr.includes('Word instance is terminated'), c.stderr.slice(-600))
         assert.strict.deepEqual([], fs.readdirSync(fdS))
-        assert.strict.deepEqual([], leftAt(fdTmp))
+        assert.strict.deepEqual([], leftAt(path.resolve('.'))) //含src內之模板
         assert.strict.deepEqual([], await waitWordGone(newPids()))
         await assertNoVisible(iw)
     })
@@ -1439,7 +1468,7 @@ describe('WHtml2docx Word instance isolation', function() {
         assert.strict.deepEqual(true, /^seen while saving: .*~/m.test(r.stderr), r.stderr)
         assert.strict.deepEqual(true, r.stderr.includes('Word instance is terminated'), r.stderr)
         assert.strict.deepEqual(['in.html'], fs.readdirSync(fdS))
-        assert.strict.deepEqual([], leftAt(fdTmp))
+        assert.strict.deepEqual([], leftAt(path.resolve('.'))) //含src內之模板
         assert.strict.deepEqual([], await waitWordGone(newPids()))
         await assertNoVisible(iw)
     })

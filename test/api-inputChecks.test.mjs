@@ -1267,6 +1267,69 @@ describe('WHtml2docx entry checks (fake converter)', function() {
             assert.strict.deepEqual(fs.readdirSync(fd), ['old.docx'])
         })
 
+        it('R-OUT-01 失敗而暫存檔刪不掉(一直被占用): reject之訊息不變, 暫存檔留下; opt.debug為true時輸出一則警告, 只含固定文字與檔名, 出口拋錯或拒絕不影響; 未開debug, 刪得掉或成功者不輸出', async function() {
+
+            //run, 令暫存檔之刪除前nBusy次皆得EBUSY(其他檔照常), 以收集器為funLog(或攔console.warn)跑一次, 回傳結果, 警告與所留之檔
+            let run = async (nBusy, mode, opt) => {
+                let fd = newFd()
+                let logs = []
+                let warns = []
+                let n = 0
+                let orgUnlink = fs.unlinkSync
+                let orgWarn = console.warn
+                fs.unlinkSync = function(p, ...args) {
+                    if (/^wh2d-/.test(path.basename(String(p))) && ++n <= nBusy) {
+                        throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+                    }
+                    return orgUnlink.call(this, p, ...args)
+                }
+                console.warn = (...args) => {
+                    warns.push(args)
+                }
+                let funLog = (...args) => {
+                    logs.push(args)
+                }
+                let c = null
+                try {
+                    c = await withEnv({ W_FAKE_MODE: mode }, () => call(fpHtml, path.join(fd, 'x.docx'), typeof opt === 'function' ? opt(funLog) : opt))
+                }
+                finally {
+                    fs.unlinkSync = orgUnlink
+                    console.warn = orgWarn
+                }
+                return { c, logs, warns, n, left: fs.readdirSync(fd) }
+            }
+            let msgOf = (fn) => `[w-html2docx WHtml2docx] can not delete temporary file: ${fn}`
+
+            //刪不掉: 訊息同刪得掉者, 警告恰一則
+            let a = await run(Infinity, 'empty', (funLog) => ({ debug: true, funLog }))
+            assert.ok(a.c.rejected === true && a.c.e === msgNone, `should reject with the unchanged text: ${a.c.e}`)
+            assert.strict.equal(a.left.length, 1)
+            assert.strict.match(a.left[0], /^wh2d-[0-9A-Za-z]{10}\.docx$/)
+            assert.strict.deepEqual(a.logs, [[msgOf(a.left[0]), { fn: 'w-html2docx WHtml2docx', reason: 'warning', key: 'temporary-file' }]])
+            assert.strict.deepEqual(a.warns, [])
+            let b = await run(Infinity, 'partial', { debug: true })
+            assert.ok(b.c.rejected === true && b.c.e.startsWith('code[1]:') && b.c.e.includes('stopped halfway') && !b.c.e.includes('wh2d-'), `should reject with the unchanged text: ${b.c.e}`)
+            assert.strict.deepEqual(b.warns, [[msgOf(b.left[0])]])
+
+            //出口拋錯, 回傳拒絕: 結果不變
+            for (let funLog of [() => {
+                throw new Error('from funLog')
+            }, () => Promise.reject(new Error('from funLog'))]) {
+                let d = await run(Infinity, 'empty', { debug: true, funLog })
+                assert.ok(d.c.rejected === true && d.c.e === msgNone, `should reject with the unchanged text: ${d.c.e}`)
+                assert.strict.equal(d.left.length, 1)
+            }
+
+            //不輸出: 未開debug, 重試後刪掉, 沒有暫存檔可刪, 轉檔成功
+            for (let [nBusy, mode, debug, left] of [[Infinity, 'empty', false, 1], [Infinity, 'empty', undefined, 1], [2, 'empty', true, 0], [Infinity, 'none', true, 0], [Infinity, undefined, true, 1]]) {
+                let d = await run(nBusy, mode, (funLog) => ({ debug, funLog }))
+                assert.strict.deepEqual([d.logs, d.warns, d.left.length], [[], [], left], `${nBusy} ${mode} ${debug}`)
+                assert.strict.equal(d.c.rejected, mode !== undefined)
+                assert.ok(nBusy !== 2 || d.n === 3, 'the file should be deleted after two retries')
+            }
+        })
+
         it('R-OUT-02 輸出檔無法取代(正被開著, 唯讀): 以固定字串reject而不含路徑, 輸出檔內容不變, 不留暫存檔; 解除後同一呼叫成功', async function() {
             let fd = newFd()
             let fpOut = path.join(fd, 'busy.docx')

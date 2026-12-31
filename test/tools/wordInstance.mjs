@@ -100,14 +100,50 @@ function listStartupItems() {
 }
 
 
-//clearDisabledItems, 只移除路徑位於fdRoot之下(本套件之模板與測試夾具)之停用項目與開檔中之紀錄, 回傳{ removed, failed }(刪除後重讀確認); 路徑在fdRoot以外者不動
+//listRecoveryItems, Word之文件復原紀錄(...\Resiliency\DocumentRecovery), 回傳[{ sub, name, pid, fp }]; sub為含子機碼之路徑, 沒有值之子機碼亦列一筆(name為null, fp為''); 無此機碼時為[]
+//  why: 已開啟文件之Word被強制結束者, 每份文件留下一個子機碼, 使用者下次開啟Word時據以列出可復原之文件; 執行中之Word所開之文件亦各有一筆(正常結束時由Word自行移除)
+//  值為REG_BINARY(實測): 第5~8位元組為Word之行程代號, 第9~12位元組為路徑之字數, 第13位元組起為UTF-16LE之路徑, 其後為檔名與時刻等
+//  注意: 新起之Word會接手行程已不在者(行程代號改為自己), 啟動完成時移除, 故須於起其他Word之前列出
+function listRecoveryItems() {
+    let out = ''
+    try {
+        out = execFileSync('reg', ['query', `${keyResiliency}\\DocumentRecovery`, '/s'], { encoding: 'latin1', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] })
+    }
+    catch (e) {
+        return []
+    }
+    let rs = []
+    let sub = ''
+    for (let l of out.split(/\r?\n/)) {
+        let k = l.match(/^HKEY_CURRENT_USER\\.*\\Resiliency\\(DocumentRecovery\\.+?)\s*$/)
+        if (k) {
+            sub = k[1]
+            rs.push({ sub, name: null, pid: 0, fp: '' })
+            continue
+        }
+        let m = l.match(/^\s+(\S+)\s+REG_BINARY\s+([0-9A-Fa-f]+)\s*$/)
+        if (!m || sub === '') {
+            continue
+        }
+        let b = Buffer.from(m[2], 'hex')
+        let n = b.length >= 12 ? b.readUInt32LE(8) : 0
+        rs.push({ sub, name: m[1], pid: b.length >= 8 ? b.readUInt32LE(4) : 0, fp: b.subarray(12, 12 + n * 2).toString('utf16le') })
+    }
+    return rs.filter((v) => v.name !== null || !rs.some((w) => w.sub === v.sub && w.name !== null))
+}
+
+
+//clearDisabledItems, 只移除路徑位於fdRoot之下(本套件之模板與測試夾具)之停用項目, 開檔中之紀錄與文件復原紀錄(其子機碼已空者一併移除), 回傳{ removed, failed }(刪除後重讀確認); 路徑在fdRoot以外者不動
 function clearDisabledItems(fdRoot) {
     let root = fdRoot.toLowerCase().replace(/\//g, '\\').replace(/\\+$/, '') + '\\'
-    let list = () => [...listDisabledItems(), ...listStartupItems()]
+    let list = () => [...listDisabledItems(), ...listStartupItems(), ...listRecoveryItems()]
     let rs = list().filter((v) => v.fp.toLowerCase().replace(/\//g, '\\').startsWith(root))
     for (let v of rs) {
         try {
             execFileSync('reg', ['delete', `${keyResiliency}\\${v.sub}`, '/v', v.name, '/f'], { windowsHide: true, stdio: 'ignore' })
+            if (listRecoveryItems().some((w) => w.sub === v.sub && w.name === null)) {
+                execFileSync('reg', ['delete', `${keyResiliency}\\${v.sub}`, '/f'], { windowsHide: true, stdio: 'ignore' })
+            }
         }
         catch (e) {
             //重讀確認見下
@@ -239,16 +275,17 @@ function runPsClient(script, fpStop, env = {}) {
 }
 
 
-//startHeldWord, 另起一個隱藏Word(H)並新增一份含未存文字之文件, 代表「他行程已開之Word與其未存內容」
+//startHeldWord, 另起一個隱藏Word(H)並新增一份含未存文字之文件, 代表「他行程已開之Word與其未存內容」; 有給fpRead者另以唯讀開啟該既有檔並持有(不得含外部連結, 否則跳出訊息框)
 //  事件行: READY(就緒); 其後每250ms一行「DOCS <文件數> <文件文字>」, 讀取失敗為「ERR <訊息>」; stop後關閉文件並結束H, 印END
-//  回傳{ pid, text, lines, waitLine, stop }; pid為H之WINWORD(就緒時新出現者)
-async function startHeldWord(fpStop, { text = 'unsaved text held by another Word client' } = {}) {
+//  回傳{ pid, text, docs, lines, waitLine, stop }; pid為H之WINWORD(就緒時新出現者), docs為H所開之文件數
+async function startHeldWord(fpStop, { text = 'unsaved text held by another Word client', fpRead = '' } = {}) {
     let before = wordPids()
     let script = [
         `$ProgressPreference = 'SilentlyContinue'`,
         `$w = New-Object -ComObject Word.Application`,
         `$w.Visible = $false`,
         `$w.DisplayAlerts = 0`,
+        `if ($env:W_READ) { $r = $w.Documents.Open($env:W_READ, $false, $true, $false) }`,
         `$d = $w.Documents.Add()`,
         `$d.Content.Text = $env:W_TEXT`,
         `[Console]::Out.WriteLine('READY')`,
@@ -261,10 +298,10 @@ async function startHeldWord(fpStop, { text = 'unsaved text held by another Word
         `try { $w.Quit([ref]0) } catch {}`,
         `[Console]::Out.WriteLine('END')`,
     ].join('\n')
-    let c = runPsClient(script, fpStop, { W_TEXT: text })
+    let c = runPsClient(script, fpStop, { W_TEXT: text, W_READ: fpRead })
     await c.waitLine(/^READY$/)
     let pids = wordPids().filter((p) => !before.includes(p))
-    return { pid: pids[0], pids, text, ...c }
+    return { pid: pids[0], pids, text, docs: fpRead === '' ? 1 : 2, ...c }
 }
 
 
@@ -455,4 +492,4 @@ async function startHoldServer(png) {
 }
 
 
-export { sleep, wordPids, isAutomationCmdline, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer }
+export { sleep, wordPids, isAutomationCmdline, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, listRecoveryItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer }

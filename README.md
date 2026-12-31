@@ -164,6 +164,7 @@ error: com_error: (-2147352567, '發生例外狀況。', (0, 'Microsoft Word', '
 轉檔器先寫出至輸出資料夾內之暫存檔(`wh2d-<10字元>.docx`，每次呼叫各一個)，確認已產出且非空後，才以改名取代`fpOutDocx`：
 
 - **失敗時原有之輸出檔不變**，暫存檔刪除；成功時輸出檔為完整之檔，不會出現寫到一半之內容。
+- **失敗而暫存檔刪不掉者留在輸出資料夾**：該檔一直被其他程式占用時(例如〈逾時〉所述予以保留之Word)，重試約0.3秒後即不再刪除，檔名為`wh2d-<10字元>.docx`，解除占用後可自行刪除。reject之訊息不因此改變；須得知時給`opt.debug`為`true`，會輸出一則警告，出口同〈後處理之警告〉，`key`為`temporary-file`，內容只有檔名而不含資料夾：`[w-html2docx WHtml2docx] can not delete temporary file: wh2d-<10字元>.docx`。
 - **輸出檔無法取代時reject `can not write fpOutDocx`**：該檔正被其他程式開著(只是讀取亦同)或為唯讀檔。暫時被占用者自動重試，合計約0.3秒。
 - **同一`fpOutDocx`之並行呼叫**：各寫各的暫存檔，皆可回`ok`，輸出檔為最後就位者之完整產出，其餘呼叫之產出被取代。各呼叫之結果皆須保留者，請給不同之`fpOutDocx`。
 - `fpOutDocx`為檔案符號連結者，取代其目標檔案而連結不變；有其他硬連結者，只取代`fpOutDocx`，其他硬連結維持舊內容。
@@ -188,7 +189,9 @@ error: TimeoutError: conversion exceeded 60000 ms
 | `1 document(s) opened by another client` | 其他程式在同一個Word內開了文件，結束會使其未存內容遺失 | 於該程式關閉其文件後，自工作管理員結束該Word |
 | 其他理由 | 無法確認該行程為轉檔器所起 | 確認無人使用後，自工作管理員結束該Word |
 
-轉檔器(`htmlToDocx.exe`)本身被外部強制結束時，其所起之Word會留下，亦須自工作管理員結束。
+轉檔器到時仍未自行結束者，由`WHtml2docx()`之後備時限結束轉檔器，reject字串以`timeout[<毫秒>ms]`起首。後備時限較`opt.timeout`多60秒，但不超過計時器之上限2147483647毫秒，故`opt.timeout`大於2147423647者，多出之時間不足60秒。
+
+轉檔器(`htmlToDocx.exe`)由後備時限或外部強制結束時，其所起之Word會留下，亦須自工作管理員結束。
 
 ## 後處理之警告
 
@@ -213,6 +216,7 @@ error: TimeoutError: conversion exceeded 60000 ms
 - **字型、圖片縮放、清單間距、對齊、零寬空格之處理未能全部套用時仍回`ok`**，見〈後處理之警告〉。
 - **Word可能留下之情形**：逾時而該Word另有他人之文件，或轉檔器被外部強制結束，見〈逾時〉。
 - **輸出資料夾之完整路徑至多234字元**：Word之完整路徑上限為255字元，暫存檔名占20字元。
+- **html與模板之完整路徑至多259字元**：超過者Word無法開啟而reject，不產生輸出檔。恰為260字元時，訊息為Word之「找不到您的檔案」；更長時為`error: WordOpenError: Word returned no document and no reason, …`。請改用較短之路徑。
 
 ## Breaking changes
 
@@ -263,7 +267,7 @@ error: TimeoutError: conversion exceeded 60000 ms
 本次調整(`1.0.113`之後的版本)：時限與逾時、圖片大小、零寬空格、svg檔之檢查。函式簽章與成功時之回傳值不變。
 
 1. **`opt.timeout`未給時之時限改為30分鐘**：改前未給、給`null`或無效值者不限時；改後為1800000毫秒。單次轉檔可能超過30分鐘者，給較大之值，或給`0`(不限時，與改前相同)。
-2. **逾時之訊息改變，且不再留下Word**：改前為`timeout[<毫秒>ms]`起首，轉檔器所起之Word仍在執行；改後由轉檔器結束該Word，字串為`code[1]:`起首並含`error: TimeoutError: conversion exceeded <毫秒> ms`。依字樣判斷逾時者須改；曾為此另行清除Word者可不再清除。轉檔器未能自行結束時，另有後備時限(較`opt.timeout`多60秒)，其訊息仍為`timeout[<毫秒>ms]`起首。
+2. **逾時之訊息改變，且不再留下Word**：改前為`timeout[<毫秒>ms]`起首，轉檔器所起之Word仍在執行；改後由轉檔器結束該Word，字串為`code[1]:`起首並含`error: TimeoutError: conversion exceeded <毫秒> ms`。依字樣判斷逾時者須改；曾為此另行清除Word者可不再清除。轉檔器未能自行結束時，另有後備時限(較`opt.timeout`多60秒，但不超過2147483647毫秒)，其訊息仍為`timeout[<毫秒>ms]`起首。
 3. **html帶入之浮動圖片套用最大寬高**：改前維持html所定之大小，可能超出版心；改後與其他圖片相同，超過者縮小。要維持較大之圖片者，置於模板內。
 4. **圖片最大寬高扣除裝訂邊，兩頁併一張與書籍摺頁以單頁計算**：改前未扣除裝訂邊，並以整張紙計算；改後此類模板之圖片較小而不超出版心。曾為此調小`opt.imgRatioWidthMax`或`opt.imgRatioHeightMax`者改回原值。沒有這些設定之模板不受影響。
 5. **零寬空格(U+200B)只清除整段只由該字元組成之段落**：改前凡含該字元之段落皆改寫為純文字，同段之粗體、連結與圖片遺失；改後此類段落原樣保留，該字元亦留在其中。不要該字元者，於html內先移除。
@@ -271,6 +275,11 @@ error: TimeoutError: conversion exceeded 60000 ms
 7. **不列入Word之最近使用清單**：改前每次轉檔列入html、模板與輸出檔；改後皆不列入，使用者自己之項目不會被擠掉。使用端不必改。
 8. **不執行模板內之巨集**：改前依Word之設定而定；改後一律停用。須執行巨集者，於轉檔前後另行處理。
 9. **輸出路徑之上層資料夾名含控制字元或`<>:"|?*`者於入口拒收**：改前為`can not create folder for fpOutDocx`；改後為`invalid fpOutDocx: must not contain a parent folder name with control characters or <>:"|?*`。依訊息字樣判斷者須改。
+
+本次調整(`1.0.114`之後的版本)：兩則訊息。函式簽章、轉檔結果與成功時之回傳值不變。
+
+1. **html或模板之完整路徑達261字元以上者，reject字串含`error: WordOpenError: Word returned no document and no reason, …`**，不再含`AttributeError`。仍不產生輸出檔；依訊息字樣判斷者須改。長度之限制見〈已知限制〉。
+2. **`opt.debug`為`true`時，失敗而暫存檔刪不掉者輸出一則警告**(`key`為`temporary-file`)，見〈輸出檔之寫出〉。以`opt.funLog`依`key`分別處理警告者，須納入此值。
 
 ## 外部執行檔
 

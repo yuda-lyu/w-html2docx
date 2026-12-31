@@ -106,12 +106,75 @@ describe('wordGuard(轉檔器之共通部分, 不啟動Word)', function() {
         assert.deepEqual(o.parseStartup, [[4321, 'C:\\a\\b.docx'], [0, ''], [0, ''], [0, '']])
     })
 
+    it('R-WORD-11 文件復原之紀錄(DocumentRecovery): 行程代號與路徑皆為本次者刪除, 其子機碼已空者一併移除; DocumentRecovery本身與他處之值不動', function() {
+        assert.deepEqual(o.recOwn, [0, {}, true])
+    })
+
+    it('R-WORD-11 文件復原之紀錄: 行程代號不符, 路徑不符者不刪, 他人之空子機碼不移除', function() {
+        assert.deepEqual(o.recOthers, [0, { 'other-pid': ['v'], 'other-file': ['v'], 'other-name': ['v'], 'no-value': [] }, true])
+    })
+
+    it('R-WORD-11 文件復原之紀錄: 形式不符者不刪(空值, 過短, 無路徑, 長度欄超出, 路徑斷在半個字, 不成對之代理字元, 路徑含空字元, 非二進位), 且不妨礙其餘之清除', function() {
+        assert.deepEqual(o.recShapes, [0, {
+            'empty': ['v'],
+            'short': ['v'],
+            'no-path': ['v'],
+            'length-over': ['v'],
+            'length-huge': ['v'],
+            'odd-bytes': ['v'],
+            'bad-utf16': ['v'],
+            'nul-in-path': ['v'],
+            'text': ['v'],
+            'number': ['v'],
+            'none': ['v'],
+        }, true])
+    })
+
+    it('R-WORD-11 文件復原之紀錄: 同一子機碼內另有他人之值或子機碼時, 只刪本次之值而子機碼保留, 不計為清不掉', function() {
+        assert.deepEqual(o.recMixed, [0, { 'mixed': ['other'], 'nested': [], 'nested\\deep': [] }, true])
+    })
+
+    it('R-WORD-11 文件復原之紀錄: 值或子機碼刪不掉者計入剩餘數, 其餘照刪', function() {
+        assert.deepEqual(o.recDeniedValue, [1, { own: ['v-own'] }, true])
+        assert.deepEqual(o.recDeniedKey, [1, { own: [] }, true])
+    })
+
+    it('R-WORD-11 文件復原之紀錄: 到時結束Word後清除本次開始後才有者; 認定行程當下已有者, 即使行程代號與路徑皆符合亦不動(新起之Word會接手他人先前所留者而改寫其行程代號)', function() {
+        assert.deepEqual(o.s_recovery, timeoutOf(700, ['Word instance is terminated', 'DisabledItems DocumentRecovery DocumentRecovery\\0000BEF0'], false))
+    })
+
     it('R-WORD-11 另存期間到時: 清除本行程所留之~$檔與使用中之另存暫存檔, 原已存在之~$檔與無人使用之暫存檔不動', function() {
         assert.deepEqual(o.s_saving, timeoutOf(700, ['Word instance is terminated'], false, ['~$tpl.docx', '~WRD0002.tmp']))
         assert.deepEqual(o.ownerFiles, [['~$tpl.docx', '~$pl.docx', '~$l.docx'], ['~$wh2d-abcdefghij.docx', '~$h2d-abcdefghij.docx', '~$2d-abcdefghij.docx']])
         assert.deepEqual([o.openError, o.openErrorKept], [[32, 0, 2], [true, true]])
         assert.deepEqual(o.samePath, [true, true, false, true])
         assert.deepEqual(o.listSaveTempsNoFolder, [])
+    })
+
+    it('R-WORD-11 另存暫存檔之名稱: ~WR*.tmp與mso加16進位之.tmp才列(不分大小寫), 其餘相近者(mso.tmp, msoffice.tmp, mso12.tmp.docx等)不列; 無人使用者一個都不列', function() {
+        assert.deepEqual(o.saveTempNames, { files: true, missed: [], wrong: [], released: [] })
+    })
+
+    it('R-WORD-11 匯出pdf期間到時: mso*.tmp只刪結束前使用中而結束後不再使用者; 他行程仍使用中者, 本來就無人使用者, 名稱不符者皆不動', function() {
+        assert.deepEqual(o['s_saving-mso'], timeoutOf(700, ['Word instance is terminated'], false, ['mso0C0C.tmp', 'mso1A2B.tmp', 'msoffice.tmp', '~WRD0003.tmp']))
+    })
+
+    it('R-WORD-16 開檔回傳空值: 拋出明確之錯誤, 單行英文, 寫明路徑過長為常見原因而不含路徑; Word拋錯者原樣拋出', function() {
+        for (let r of o.openNone) {
+            assert.deepEqual([r.type, r.err, r.hwnds, r.during], ['WordOpenError', [], [], ['c.docx']])
+            assert.match(r.msg, /^Word returned no document .*full path is too long.* 259 characters\)$/)
+            assert.match(r.msg, /^[\x20-\x7e]+$/)
+            assert.ok(!/secret-folder|c\.docx|[\\/]/.test(r.msg), r.msg)
+        }
+        assert.equal(o.openNone.length, 2)
+        assert.deepEqual([o.openRaised.type, o.openRaised.msg, o.openRaised.same, o.openRaised.hwnds, o.openRaised.during], ['OSError', 'from Word', true, [], ['c.docx']])
+    })
+
+    it('R-WORD-10, 16 開檔沒有開成(回傳空值, 拋錯)者取消其「正在開啟」之登記: 其後到時, 他人於同一實例所開之同名文件仍算他人文件, 不結束該Word', function() {
+        assert.deepEqual([...o.openNone.map((r) => r.after), o.openRaised.after], ['', '', ''])
+        for (let name of ['open-none', 'open-raised']) {
+            assert.deepEqual(o[`s_${name}`], timeoutOf(700, ['Word instance is kept since 1 document(s) opened by another client'], true), name)
+        }
     })
 
     it('R-WORD-12 不列入最近使用清單: 另存與開檔之AddToRecentFiles皆為False; 可寫開啟者才登記~$檔', function() {

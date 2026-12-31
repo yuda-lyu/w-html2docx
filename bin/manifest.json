@@ -3,13 +3,13 @@
   "pkg": "w-html2docx",
   "mode": "pinned",
   "repo": "yuda-lyu/w-html2docx",
-  "commit": "89bb4bdd0e95c8f4a35b0bb024759880987d433b",
+  "commit": "bf637efa4390914a8bf94ddf934efcd7ce864597",
   "files": [
     {
       "name": "htmlToDocx.exe",
       "path": "bin/htmlToDocx.exe",
-      "sha256": "63cd8c147b3975c4663cd7ad151808a1001dbf110e760cac39f67aeb39c8c635",
-      "size": 9888207
+      "sha256": "eaa8e42dfd8f3cb575b57a1c8fb3f951e343478ad4cd99c47357bb31d4df8b22",
+      "size": 9891342
     }
   ]
 }
