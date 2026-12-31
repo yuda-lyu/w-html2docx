@@ -549,15 +549,16 @@ def countOtherDocs(app, docsLeft):
     return None, 'unknown'
 
 
-def closeOwnWord(app, docs):
-    #關閉本行程開啟之文件, 再結束本行程所開之Word實例; 實例內另有他人之文件或無法判定時不結束
+def closeOwnWord(app, docs, guard):
+    #關閉本行程開啟之文件, 再結束本行程所開之Word實例; 實例內另有他人之文件時不結束, 無法盤點時不Quit
     #why: DispatchEx所開之實例仍登錄於ROT, 他行程以Dispatch(先GetActiveObject)可連上並於其中開文件(實測), 此時Quit會關掉對方之文件且不儲存;
-    #  連上者(舊寫法)用畢自會Quit, 故保留實例; 無法判定時亦保留(寧可留下實例, 不關他人之文件); 盤點與Quit之間他人仍可連入, 此窗口無法消除
+    #  連上者(舊寫法)用畢自會Quit, 故保留實例; 盤點與Quit之間他人仍可連入, 此窗口無法消除
 
     #Close, 關閉失敗者仍屬本行程
     WdDoNotSaveChanges = 0 #wdDoNotSaveChanges
     docsLeft = []
-    for doc in reversed(docs):
+    docsRaised = guard.getRaisedDocs(app) #開檔拋錯而其實已開啟之文件, 亦屬本行程; 讀不到者為None
+    for doc in reversed(docs + (docsRaised or [])):
         try:
             doc.Close(WdDoNotSaveChanges)
         except:
@@ -565,18 +566,25 @@ def closeOwnWord(app, docs):
 
     #nOther
     nOther, st = countOtherDocs(app, docsLeft)
-    if st == 'gone':
-        return
-    if st != 'ok' or nOther > 0:
-        note('Word instance is kept since ' + (f'{nOther} document(s) opened by another client' if st == 'ok' else 'its documents can not be checked'))
+    if st == 'ok' and docsRaised is None:
+        st = 'unknown' #所得之數可能含本行程者, 改以視窗判定
+    if st == 'ok' and nOther > 0:
+        note(f'Word instance is kept since {nOther} document(s) opened by another client')
         return
 
     #Quit
     WdSaveOptions = 0 #wdDoNotSaveChanges=0(不儲存擱置中變更) #https://learn.microsoft.com/zh-tw/office/vba/api/word.wdsaveoptions
-    try:
-        app.Quit(WdSaveOptions)
-    except:
-        pass
+    isQuit = st == 'gone'
+    if st == 'ok':
+        try:
+            app.Quit(WdSaveOptions)
+            isQuit = True
+        except:
+            pass
+
+    #recover, 未能正常完成者由看守確認Word已結束, 不會自行結束者結束之
+    if st != 'ok' or not isQuit or len(docsLeft) > 0:
+        guard.recover(isQuit)
 
 
 def htmlToDocx(fpInSrc, fpInTemp, fpOut, opt, guard):
@@ -608,7 +616,7 @@ def htmlToDocx(fpInSrc, fpInTemp, fpOut, opt, guard):
 
     #任一步驟例外時亦須關閉已開啟之文件並結束本行程所開之Word, 否則殘留之WINWORD會鎖住模板與輸出檔, 使後續轉檔失敗
     if app is not None:
-        closeOwnWord(app, docs)
+        closeOwnWord(app, docs, guard)
 
     #finish, 已到時者停在此處, 由監看輸出逾時訊息並結束
     guard.finish()

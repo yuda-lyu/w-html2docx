@@ -26,7 +26,7 @@
 }
 序列化成json字串再轉base64即可
 
-9.輸出約定: stdout與stderr皆為utf-8。成功時stdout印 success 且離開碼0；失敗時stdout印 error: 例外類別: 原因(如 error: com_error: (-2147221005, '無效的類別字串', None, None) 為Word未安裝) 且離開碼1。任一步驟例外時仍會關閉已開啟之文件並結束Word
+9.輸出約定: stdout與stderr皆為utf-8。成功時stdout印 success 且離開碼0；失敗時stdout印 error: 例外類別: 原因(如 error: com_error: (-2147221005, '無效的類別字串', None, None) 為Word未安裝) 且離開碼1。任一步驟例外時仍會關閉已開啟之文件並結束Word; 文件關不掉, Word不接受結束或沒有回應者, 至多約30秒由本程式結束所起之Word(判準與清理同第13條), 印出之結果不變
 五項後處理(字型font、圖片縮放image-size、清單間距list-spacing、對齊alignment、零寬空格zero-width-space)未能全部套用時不影響結果, 各於stderr至多印一行 warning: <步驟>: <未套用之處數或例外類別>, 不含文件內容、路徑與例外訊息
 圖片內嵌(見第11條)失敗時: stderr每行印一個無法解析之來源(unresolved linked picture: <SourceFullName>), stdout印 error: LinkedPictureError: N linked picture(s) can not be embedded ..., 離開碼1, 不產生輸出檔
 
@@ -61,6 +61,7 @@ DocumentRecovery之結構(2026-12-31, Word 16實測18筆皆同): 每份已開啟
 本檔(htmlToDocx.py)以__name__為__main__才執行run(), 以模組載入時不執行(測試以python載入驗證saveAs2WithRetry與core)。
 
 16.開檔沒有開成(2026-12-31, Word 16實測): html與模板之完整路徑259字元可開, 260字元由Word拋出「找不到您的檔案」, 261字元以上Word不拋錯而回傳空值。回傳空值者由wordGuard.py之openDoc拋出WordOpenError, 訊息寫明路徑過長為常見原因而不含路徑, stdout印 error: WordOpenError: Word returned no document and no reason, ... , 離開碼1, 不產生輸出檔。
+拋錯而該檔其實已開啟者(2027-01-01, 實測字級1638點之輸入, Word拋「Word 無法開始事件」而該檔已在其內; docx與html相同), 該檔於結果已定之後由本程式關閉, 所起之Word照常結束, 原因不變。他人先前已於同一個Word內開啟同名之文件者不開檔, stdout印 error: WordOpenError: a document with the same file name has already been opened in this Word instance by another client, 該文件不動。
 
 ----------------------------------------------------------------------
 參考
