@@ -2,7 +2,7 @@
 
 本檔記載當前已開發功能之最新狀態(只記現況,過程寫入`sgud/exp/experience.md`),與`sgud/rule/rulebook.md`(藍圖)比對即知尚未做到者.接續工作時先讀本檔.
 
-最近更新:2027-01-01(轉檔失敗後不再留下 Word;共通檔`wordGuard.py`四套件換為同一版).`package.json`之`version`為`1.0.115`,本次改動晚於該版,`dependencies.wsemi`為`^1.9.135`,`devDependencies.w-package-tools`為`^1.1.49`.最近一次全套驗證:2027-01-01`npm test`為 257 passing、2 pending、0 failing(略過者為檔案符號連結之案,本機無建立權限).
+最近更新:2027-01-02(欄位之處理自 w-md2docx 移入;產物不留執行 Word 之使用者名稱).`package.json`之`version`為`1.0.116`,本次改動晚於該版,`dependencies`為`fflate` `^0.8.4`(原為`devDependencies`,`src/`起用而移入)與`wsemi` `^1.9.137`.最近一次全套驗證:2027-01-02 `npm test`為 320 passing、2 pending、0 failing(略過者為檔案符號連結之案,本機無建立權限).
 
 ## 輸出檔之寫出與就位(規則 R-OUT-01~05)
 
@@ -13,6 +13,17 @@
 | 連結 | 檔案連結取代其目標;junction 沿用所給寫法;其他硬連結維持舊內容 | R-OUT-03 | 〈R-OUT-03〉(實際符號連結案於本機無建立權限而略過) |
 | 並行同一輸出 | 以最後就位者為準,不加鎖 | R-OUT-04 | 〈R-OUT-04〉 |
 | 輸出資料夾 | 取得轉檔器之後才建立;轉檔失敗不刪除 | R-OUT-05 | 〈R-OUT-05〉 |
+
+## 欄位與執行環境之名稱(規則 R-FIELD-01~03、R-AUTHOR-01~03,`rulebook_fields.md`;晚於 1.0.116)
+
+| 項目 | 現況 | 規則 | 測試 |
+| --- | --- | --- | --- |
+| 欄位之判定與處理 | 模板與 html 所帶之欄位,只有只用文件自身內容者可由 Word 更新(是否更新由 Word 決定,本套件不另行要求),其餘保有原文字;於啟動轉檔器前處理,轉檔後還原為一般欄位;不提供選項 | R-FIELD-01、02 | `unit-docxFields`,`unit-htmlFields` |
+| 接線與暫存副本 | 只有含須處理之欄位者才寫副本(html 之副本與原檔同資料夾,模板之副本於系統暫存夾),成功、失敗、逾時皆清除;來源資料夾不可寫入而須改寫者以固定字串 reject;模板讀不出者照原檔交給轉檔器 | R-FIELD-03 | `api-wordFiles`,`WHtml2docx.test`〈fields and authors〉 |
+| html 之編碼 | 改寫處以外之位元組不變;UTF-8、Big5 等逐位元組,UTF-16 依 BOM,utf-7 轉為帶 BOM 之 UTF-8 | R-FIELD-02 | `unit-htmlFields`〈markHtmlBuf〉 |
+| 作者與最後修改者 | 最後修改者為空字串,作者為模板自帶者或空字串;只改`docProps/core.xml`;模板開啟追蹤修訂者,本次所記之修訂亦不留名稱 | R-AUTHOR-01、02 | `unit-docxAuthors`,`api-wordFiles`,`WHtml2docx.test`〈fields and authors〉 |
+| 內建模板 | 作者與最後修改者已清空 | R-AUTHOR-03 | `unit-docxInRepo` |
+| 供下游取用 | `docxFields`、`htmlFields`、`docxXml`、`docxAuthors`由 w-md2docx 以`w-html2docx/src/<檔>.mjs`取用 | — | — |
 
 ## 入口檢測(規則 R-INPUT-01~07,hd951、hd1325)
 
@@ -79,6 +90,8 @@
 
 ## 驗證紀錄
 
+- 2027-01-02(欄位與作者):全套`npm test` 320 passing、2 pending、0 failing;改前之`src`跑`api-wordFiles` 11 案皆紅;機械變異 自 1,377 項抽樣 492 項而涵蓋每一可變異行,473 項由測試看出(含使程式不終止者 10 項),其餘 19 項為等價.新舊對拍(真 Word,4 份 html,含 Word 另存者):扣除 Word 每次存檔重新產生之識別碼後,只有作者欄不同.模板 100 MB 與 html 50 MB 之處理時間與記憶體:模板 100 MB 至多約 1 秒、371 MB;html 50 MB 至多約 1.6 秒、436 MB.
+
 - 2026-12-31(dp2039c,共通檔一併清除`DocumentRecovery`):全套`npm test` 231 passing、2 pending(實際檔案符號連結,本機無建立權限)、0 failing.共通檔逐項改回 15 式,皆轉紅;改前之程式跑新案皆紅(`unit-wordGuard`新增之 6 案、真 Word 之⑩⑫⑬).新舊執行檔對拍 8 個樣本(同下):去除逐次識別碼與字型表之次序後 0 部件相異(字型表之次序於同一執行檔連轉兩次亦會不同).
 
 - 2026-12-31(dp2039b,共通檔兩項與失敗清理之警告):全套`npm test` 225 passing、2 pending(實際檔案符號連結,本機無建立權限)、0 failing;機械變異 31 項全被殺.共通檔逐項改回 18 式,17 式轉紅,其餘 1 式等價(結束後不再核對是否仍使用中:仍使用中者本來就刪不掉).改前之程式跑新案皆紅.新舊執行檔對拍 8 個樣本(含格線、浮動圖、裝訂邊、鎖定內容、字型):去除逐次識別碼後 0 部件相異.
@@ -103,6 +116,7 @@
 
 ## 已知缺口與待辦
 
+- html 所連結之外部樣式表(`link`、`@import`)之內容不在欄位處理之範圍(R-FIELD〈已知限制〉).
 - JS 端後備時限結束轉檔器時,系統暫存夾內留下一個`_MEI*`(README〈已知限制〉);`execProcess`之`useTmpFolder`不採用(2027-01-01 裁定),因 Word 繼承轉檔器之`TEMP`,其自身之暫存檔會落入該專用夾並隨之被刪(feedback #32).
 - `\\?\C:\<檔名>`與`\\?\C:\<不存在之資料夾>\…`之`fpOutDocx`於入口被拒(`must be under a folder`):wsemi`fsChkFileTarget`之限制(`statSync('\\?\C:\')`回`EISDIR`),套件端(實測 Word 另存`\\?\<磁碟>:\`路徑本即失敗,實際可用範圍未減)不繞道,待 wsemi 處理(feedback).
 - `errTemp`(轉檔器 stdout/stderr)照舊附轉檔器原文,其中可能含路徑(非本輪四則訊息).

@@ -14,8 +14,10 @@ import fsGetEntryKind from 'wsemi/src/fsGetEntryKind.mjs'
 import fsRealPath from 'wsemi/src/fsRealPath.mjs'
 import fsRenameFileSafe from 'wsemi/src/fsRenameFileSafe.mjs'
 import fsDeleteFileSafe from 'wsemi/src/fsDeleteFileSafe.mjs'
+import pm2resolve from 'wsemi/src/pm2resolve.mjs'
 import ensureBins from './ensureBins.mjs'
 import { chkOutFp, chkOutTarget } from './chkInput.mjs'
+import { prepInputs, finishDocx } from './wordFiles.mjs'
 
 
 let fdSrv = path.resolve()
@@ -42,8 +44,8 @@ function reportWarning(rd, key, text) {
     let msg = `[w-html2docx WHtml2docx] ${text}`
     try {
         if (rd.funLog) {
-            Promise.resolve(rd.funLog(msg, { fn: 'w-html2docx WHtml2docx', reason: 'warning', key }))
-                .catch(() => {})
+            let r = rd.funLog(msg, { fn: 'w-html2docx WHtml2docx', reason: 'warning', key })
+            pm2resolve(() => r)() //不等待, 其後失敗不成為未處理之rejection
         }
         else {
             console.warn(msg)
@@ -64,6 +66,16 @@ function reportWarnings(sErr, rd) {
 }
 
 
+//clearTmp, 刪除本次之暫存檔, 不存在者視為已刪除; 重試後仍刪不掉者(一直被其他程式占用)留下, 只以警告告知檔名
+function clearTmp(fps, rd) {
+    for (let fp of fps) {
+        if (fsDeleteFileSafe(fp).error) {
+            reportWarning(rd, 'temporary-file', `can not delete temporary file: ${path.basename(fp)}`)
+        }
+    }
+}
+
+
 /**
  * Html檔轉Docx檔
  *
@@ -72,6 +84,8 @@ function reportWarnings(sErr, rd) {
  * 轉檔器先寫出至輸出資料夾內之暫存檔(`wh2d-<10字元>.docx`，每次呼叫各一個)，確認已產出且非空才改名取代fpOutDocx，故失敗時原有之輸出檔不變，成功時為完整之檔；同一fpOutDocx之並行呼叫以最後就位者為準。輸出檔無法取代(正被其他程式開著、唯讀等，暫時被占用者自動重試)時reject 'can not write fpOutDocx'。失敗時刪除暫存檔；一直被其他程式占用而刪不掉者留在輸出資料夾(檔名同上，解除占用後可自行刪除)，reject之訊息不變，opt.debug為true時另輸出一則警告(只含檔名)，詳見README〈輸出檔之寫出〉
  * html內圖片皆內嵌於輸出docx，使docx不依賴原圖：data URI照舊，本機路徑與網址之圖片由Word取回後斷開連結內嵌；解析不到者(圖檔不存在、Word無法解析之路徑寫法如正斜線絕對路徑與百分比編碼路徑、網址取不到)不產生輸出檔並reject，訊息每行列出一個無法解析之圖片來源(`unresolved linked picture: <來源>`)，可解析之路徑寫法詳見README〈圖片〉；本機之.svg檔內容損壞、空白或不是SVG(根元素須為SVG命名空間之svg)者，同樣不產生輸出檔並列出
  * 插入html內容後之字型、圖片縮放、清單間距、對齊、零寬空格處理未能全部套用時仍resolve 'ok'；opt.debug為true時每項至多輸出一則警告至opt.funLog(未給則console.warn)，詳見README〈後處理之警告〉
+ * 模板與html內之欄位，只有只用文件自身內容者(目錄與交互參照、編號、頁碼與節、日期、統計、標題等文件摘要、運算與條件等)可由Word更新(是否更新由Word決定)，其餘保有原文字，欄位本身仍在，日後於Word內可照常更新。有須保有原文字者，以處理後之暫存副本交給轉檔器，原檔不變，副本不論成敗皆刪除；html之副本(`wh2d-<10字元>`加原副檔名)與原檔同資料夾，其內之相對路徑才解析得到，故該資料夾須可寫入，寫不出者reject 'can not create a temporary copy of fpInHtml: <錯誤碼>'，詳見README〈欄位〉
+ * 輸出docx不含執行者之名稱：最後修改者為空字串，作者為模板自帶者(模板沒有者為空字串)；模板開啟追蹤修訂者，轉檔所記之修訂之作者亦為空字串，詳見README〈作者與最後修改者〉
  *
  * 入口檢測全部先於任何副作用(建資料夾、取轉檔器、起轉檔器)，不合者以固定說明字串reject，訊息只含參數名與規則、不含傳入之值：fpInHtml須為既存檔案；fpOutDocx須為可寫入之檔案路徑(見fpOutDocx)，且不得為輸入之同一檔(fpInHtml與模板)；opt須為一般物件(非一般物件視為皆未給)，只讀其自有屬性，其中之值無效者視為未給而取預設
  *
@@ -248,10 +262,25 @@ async function WHtml2docx(fpInHtml, fpOutDocx, opt = {}) {
     //fpGen, 轉檔器寫出之暫存檔: 與就位處同資料夾, 每次呼叫一個名稱; 名稱取短(20字元), 因Word之完整路徑至多255字元
     let fpGen = path.join(path.dirname(fpFinal), `wh2d-${genID(10)}.docx`)
 
+    //prep, 交給轉檔器之模板與html: 內有不可更新之欄位者為處理後之暫存副本, 其餘即原檔; 於轉檔器啟動之前處理, 因Word開檔時即可能更新欄位
+    let fpsTmp = [fpGen]
+    let prep = null
+    await prepInputs({ fpInHtml, fpInTemp }, fpsTmp)
+        .then((r) => {
+            prep = r
+        })
+        .catch((err) => {
+            errTemp = err
+        })
+    if (errTemp) {
+        clearTmp(fpsTmp, rd)
+        return Promise.reject(errTemp)
+    }
+
     //inp
     let inp = {
-        fpInSrc: fpInHtml,
-        fpInTemp,
+        fpInSrc: prep.fpInHtml,
+        fpInTemp: prep.fpInTemp,
         fpOut: fpGen,
         fontFamilies,
         imgRatioWidthMax,
@@ -276,31 +305,45 @@ async function WHtml2docx(fpInHtml, fpOutDocx, opt = {}) {
     let cbStderr = (s) => {
         sErr += s
     }
+    let msStart = Date.now()
     await execProcess(prog, b64Input, { codeCmd: 'auto', timeout: timeoutExec, cbStderr })
         .catch((err) => {
             errTemp = String(err).trim()
         })
 
-    //就位, 轉檔器回報成功仍須確認暫存檔存在且非空, 才以改名取代輸出檔(目標被占用者依fsRenameFileSafe之預設重試): 舊版轉檔器於Word未安裝、模板無法開啟等失敗時仍以離開碼0結束, 只在輸出印出error
-    if (!errTemp) {
-        if (!fsIsFile(fpGen, { minSize: 1 })) {
-            errTemp = 'fpOutDocx was not generated'
-        }
-        else if (fsRenameFileSafe(fpGen, fpFinal, { overwrite: true }).error) {
-            errTemp = 'can not write fpOutDocx'
-        }
+    //確認暫存檔存在且非空: 舊版轉檔器於Word未安裝、模板無法開啟等失敗時仍以離開碼0結束, 只在輸出印出error
+    if (!errTemp && !fsIsFile(fpGen, { minSize: 1 })) {
+        errTemp = 'fpOutDocx was not generated'
     }
 
-    //check, 失敗者清掉暫存檔, 原有之輸出檔不變; 重試後仍刪不掉者(一直被其他程式占用)留下, 只以警告告知檔名, reject之訊息不變
+    //還原欄位並清除使用者名稱, 皆於暫存檔進行
+    let reasonAuthor = ''
+    if (!errTemp) {
+        await finishDocx(fpGen, prep, msStart)
+            .then((r) => {
+                reasonAuthor = r
+            })
+            .catch((err) => {
+                errTemp = err
+            })
+    }
+
+    //就位, 以改名取代輸出檔(目標被占用者依fsRenameFileSafe之預設重試)
+    if (!errTemp && fsRenameFileSafe(fpGen, fpFinal, { overwrite: true }).error) {
+        errTemp = 'can not write fpOutDocx'
+    }
+
+    //清掉暫存檔(成功時fpGen已改名就位而不存在); 失敗者原有之輸出檔不變
+    clearTmp(fpsTmp, rd)
     if (errTemp) {
-        if (fsDeleteFileSafe(fpGen).error) {
-            reportWarning(rd, 'temporary-file', `can not delete temporary file: ${path.basename(fpGen)}`)
-        }
         return Promise.reject(errTemp)
     }
 
     //後處理之警告, 轉檔成功而部分外觀調整未套用者
     reportWarnings(sErr, rd)
+    if (reasonAuthor !== '') {
+        reportWarning(rd, 'author', `author not cleared: ${reasonAuthor}`)
+    }
 
     return 'ok'
 }

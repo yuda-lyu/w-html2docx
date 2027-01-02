@@ -1,6 +1,6 @@
 # 規則帳本(藍圖)
 
-本檔以規則為單位記程式碼須長成什麼樣,附盤點指令與判準.與`sgud/state/state.md`(現況)比對即知尚未做到者.
+本檔以規則為單位記程式碼須長成什麼樣,附盤點指令與判準.與`sgud/state/state.md`(現況)比對即知尚未做到者.分冊:`rulebook_converter.md`(轉檔器之共通規則與後處理,R-WORD-08 起、R-POST),`rulebook_fields.md`(欄位之更新與執行環境之名稱,R-FIELD、R-AUTHOR).
 
 ## R-BIN 外部執行檔之存放、下載、校驗與離線
 
@@ -124,10 +124,10 @@ git grep -n "fsIsFile(\|fsIsFolder(\|fsIsSameFile(\|fsChkFileTarget(\|\[\${" -- 
 
 ```
 git grep -n "fpOutDocx\|fpGen\|fpFinal" -- src/WHtml2docx.mjs
-git grep -n "fsRename\|fsDelete\|fsCreateFolder(\|writeFile\|copyFile\|fsWrite\|fsCopy" -- src
+git grep --untracked -n -e "fsRename" -e "fsDelete" -e "fsCreateFolder(" -e "writeFile" -e "openSync" -e "copyFile" -e "fsWrite" -e "fsCopy" -- src
 ```
 
-判準:`inp`之`fpOut`只能是`fpGen`;`src/`內寫入輸出位置只有`fsRenameFileSafe(`一處,刪除只有`fsDeleteFileSafe(fpGen)`一處,建立資料夾只有`fsCreateFolder(`一處且在`ensureBins`之後;無`writeFile`、`copyFile`.
+判準:`inp`之`fpOut`只能是`fpGen`;`src/`內寫入輸出位置只有`fsRenameFileSafe(`一處,刪除只有`clearTmp`內之`fsDeleteFileSafe(`一處(對象為`fpsTmp`所登錄之暫存檔),建立資料夾只有`fsCreateFolder(`一處且在`ensureBins`之後;無`copyFile`.其餘寫檔只作用於暫存檔:`wordFiles.mjs`之`writeFileSync(`2 處(模板與 html 之副本,以`wx`建立;`fpGen`之改寫)與`docxAuthors.mjs`之`openSync(`1 處(`fpGen`之就地改寫),皆於就位之前(R-FIELD-03,R-AUTHOR-01).
 
 改動範圍 → 測試:同 R-INPUT;動到此節者另須以真 Word 跑`WHtml2docx.test`.
 

@@ -40,3 +40,7 @@
 | 34 | 2027-01-01 | 自有套件 | w-docx2html、w-html2docx、w-docx2pdf、w-docx-split(處置,承接 #31、#32) | #31 已修:四套件之`srcPython/wordGuard.py`換為同一版(sha256`61fdfbec0c27ab4994bffc9a72407f913a67bd98070c84a550a0d40fa0c56215`),開檔拋錯而文件其實已開啟者由收尾關閉.#32 之`useTmpFolder`四套件皆不用,README〈已知限制〉寫明後備時限結束時留下`_MEI`起首之資料夾;`execProcess`之 JSDoc 補充仍為提案 | R-WORD-16;`unit-wordGuard`〈R-WORD-02, 16〉;`WHtml2docx.test`⑮ |
 | 35 | 2027-01-01 | 全域技能 | role-coder-for-office-com §2(補 #33 之①) | 查「拋錯而其實已開啟」不可當場列舉`Documents`或取`ActiveWindow.Hwnd`:Word 無回應時不返回.宜於開檔前後以`EnumWindows`取同名視窗之差,結果已定並起算收尾上限之後才以 COM 核對路徑與視窗代號再關閉;開檔前已有之同名視窗屬他人;開檔前若該實例內已有同名文件(他程式所開),不可呼叫`Open`:同一檔會被改為唯讀,同名之他檔會跳出可見視窗而停住 | 以替身令列舉不返回:初稿停住,定案 30.7 秒結束並回報原錯誤 |
 | 36 | 2027-01-01 | 處置 | 承接 #32、#33、#35 | #33、#35 已寫入全域技能 role-coder-for-office-com §1(環境變數之繼承)、§3(開檔拋錯而其實已開啟者之查法、同名文件不呼叫`Open`).#32 之`execProcess`說明補充列入 wsemi 待辦,隨其下次改版處理 | 主控裁定;技能現行條文 |
+| 37 | 2027-01-01 | 處置 | 逐列核實(2026-12-31 以前未有處置之各列) | 已處理或已有:#1、#2、#3、#4、#8、#12、#14、#15、#16;採納,排入相關套件或工具之後續版本:#11、#34 | 主控逐列核實 |
+| 38 | 2027-01-02 | 全域技能 | role-coder-for-office-com §3、§4 | 補兩條:①交給 Word 之 html 若須改寫,副本須與原檔同資料夾(相對路徑),標籤切分須依 Word 實際作法而非 html 標準,以真 Word 逐種寫法量測;②自動化產出之文件留有執行者名稱:摘要資訊之作者與最後修改者,模板開啟追蹤修訂時另有各筆修訂之作者與人員清單,交付前須清除 | R-FIELD-02、R-AUTHOR-01、02 |
+| 39 | 2027-01-02 | 自有套件 | w-docx2pdf、w-docx2html、w-docx-split | 建議三套件與本套件採同一套欄位與作者之處理:自`w-html2docx/src/docxFields.mjs`取用`lockFields`、`unlockFields`,w-docx-split 另用`docxAuthors.mjs` | 本輪之量測(結果在主控之報告) |
+| 40 | 2027-01-02 | 處置 | 承接 #38、#39 | #38 採納,寫入全域技能 role-coder-for-office-com §3、§4;#39 採納,列入三套件之後續版本 | 主控裁定 |

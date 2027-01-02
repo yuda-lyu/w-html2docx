@@ -17,6 +17,7 @@ import { spawnSync } from 'child_process'
 //  環境變數W_FAKE_STDERR有給時, 其文字(可含換行)原樣寫至stderr(供後處理警告之案)
 //  環境變數W_FAKE_STDOUT64有給時, 不寫檔, 其base64所示之位元組原樣寫至stdout後以離開碼1結束(供輸出解碼之案)
 //  環境變數W_FAKE_ECHO=1時輸出檔內容改為來源html之內容(供辨識就位者為哪一次呼叫之產出)
+//  環境變數W_FAKE_DOCX有給而W_FAKE_MODE未給時, 輸出檔改為該檔之複本, 值為@temp者為所收模板之複本(供須為docx之案); W_FAKE_KEEP有給時, 所收之html與模板另複製至該資料夾之src與temp(轉檔後可能已刪除)
 //  環境變數W_HTML2DOCX_TEST_SRC: 模擬安裝夾之src/*.mjs取自此資料夾(預設工作目錄之src); 供修前紅與新舊對拍時指向改前之src副本
 let csSource = `
 using System;
@@ -50,6 +51,11 @@ class FakeHtml2docx {
             if (mode == "empty") { text = ""; }
             if (mode == "one") { text = "x"; }
             if (mode == "partial" || mode == "slow" || mode == "hang") { text = "PART"; }
+            string fdKeep = Environment.GetEnvironmentVariable("W_FAKE_KEEP") ?? "";
+            if (fdKeep != "") { File.Copy((string)o["fpInSrc"], Path.Combine(fdKeep, "src"), true); File.Copy((string)o["fpInTemp"], Path.Combine(fdKeep, "temp"), true); }
+            string fpDocx = Environment.GetEnvironmentVariable("W_FAKE_DOCX") ?? "";
+            if (fpDocx == "@temp") { fpDocx = (string)o["fpInTemp"]; }
+            if (fpDocx != "" && mode == "") { File.Copy(fpDocx, fpOut, true); }
             if (!File.Exists(fpOut) || Environment.GetEnvironmentVariable("W_FAKE_OVERWRITE") == "1") { File.WriteAllText(fpOut, text, new UTF8Encoding(false)); }
             string se = Environment.GetEnvironmentVariable("W_FAKE_STDERR") ?? "";
             if (se != "") {

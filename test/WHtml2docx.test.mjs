@@ -11,6 +11,7 @@ import { setBinEnv } from './tools/binEnv.mjs'
 import { genPng, genTallPng, genGridTemplate, genFigureHtml, getImgHeights, getFigurePages } from './tools/imgHeightFixture.mjs'
 import { LINK_CASES, genLinkCases, genHtml, genLinkHtml, getDocxPictures } from './tools/imgLinkFixture.mjs'
 import { genGutterTpl, genCoverTpl, genLockedTpl, getPictureSizes } from './tools/tplFixture.mjs'
+import { readU8, buildDocx, setAuthors, authorsOf, field, para, listFields } from './tools/docxFixture.mjs'
 import { sleep, wordPids, isAutomationWord, waitWordGone, killNewAutomationWords, listDisabledItems, listStartupItems, listRecoveryItems, clearDisabledItems, startHeldWord, startBorrower, startVisibleWordWatch, denyCreateIn, startHoldServer } from './tools/wordInstance.mjs'
 
 
@@ -387,7 +388,7 @@ describe('WHtml2docx imgHeightReserveLines', function() {
         assertHeights(fp, (nLines - 3) * pitch - 0.5)
 
         //規格: 整頁高之圖下方仍留有本值格數供間隔段與圖名使用; 間隔段1格加2行圖名恰為3格, 即每頁恰好排滿, 圖與圖名仍同頁
-        let ps = getFigurePages(fp)
+        let ps = await getFigurePages(fp)
         assert.strict.deepEqual(4, ps.length)
         let rsErr = ps.filter((p) => p.capStart !== p.img || p.capEnd !== p.img)
         assert.strict.deepEqual([], rsErr)
@@ -1734,6 +1735,127 @@ describe('WHtml2docx converter output(真Word: 浮動圖片, 裝訂邊, SVG檔, 
     })
 
 })
+
+describe('WHtml2docx fields and authors(真Word: 欄位, 作者與最後修改者)', function() {
+
+    //check
+    if (!isWindows()) {
+        return
+    }
+
+    let fdTmp = path.resolve('./test/_tmp/WHtml2docx-fields')
+    let restoreBinEnv = null
+    let watch = null
+    let server = null
+    let hits = []
+
+    //conv, 於其專用資料夾內轉檔(h為html檔之內容, u8Temp為模板), 回傳產出之docx; 原檔不變且不留其他檔
+    let conv = async (name, h, u8Temp) => {
+        let fd = path.join(fdTmp, name)
+        fs.mkdirSync(path.join(fd, 'img'), { recursive: true })
+        fs.writeFileSync(path.join(fd, 'img', 'a.png'), genPng(80, 40, [30, 90, 200]))
+        let files = { 'in.htm': Buffer.from(h), 'tpl.docx': Buffer.from(u8Temp) }
+        for (let [k, v] of Object.entries(files)) {
+            fs.writeFileSync(path.join(fd, k), v)
+        }
+        let fpOut = path.join(fd, 'out.docx')
+        assert.strict.equal(await WHtml2docx(path.join(fd, 'in.htm'), fpOut, { fpInTemp: path.join(fd, 'tpl.docx'), timeout: 90000 }), 'ok')
+        assert.strict.deepEqual(fs.readdirSync(fd).sort(), ['img', 'in.htm', 'out.docx', 'tpl.docx'])
+        for (let [k, v] of Object.entries(files)) {
+            assert.strict.ok(fs.readFileSync(path.join(fd, k)).equals(v), k)
+        }
+        return readU8(fpOut)
+    }
+
+    before(async function() {
+        this.timeout(120000)
+        restoreBinEnv = setBinEnv('WHtml2docx-fields-bin')
+        await WHtml2docx.ensureBins()
+        fs.rmSync(fdTmp, { recursive: true, force: true })
+        fs.mkdirSync(fdTmp, { recursive: true })
+        server = http.createServer((req, res) => {
+            hits.push(req.url)
+            res.setHeader('content-type', 'image/png')
+            res.end(genPng(20, 20, [200, 60, 60]))
+        })
+        await new Promise((resolve) => {
+            server.listen(0, '127.0.0.1', resolve)
+        })
+        watch = await startVisibleWordWatch(path.join(fdTmp, 'watch.stop'))
+    })
+
+    after(async function() {
+        this.timeout(60000)
+        let vis = watch ? await watch.visibleSince(0) : []
+        if (watch) {
+            await watch.stop()
+        }
+        if (server) {
+            server.closeAllConnections()
+            server.close()
+        }
+        if (restoreBinEnv) {
+            restoreBinEnv()
+        }
+        fs.rmSync(fdTmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 })
+        try {
+            fs.rmdirSync(path.resolve('./test/_tmp')) //尚有其他測試之暫存時非空, 略過
+        }
+        catch (err) {}
+        assert.strict.deepEqual([], vis) //規格: 不得開啟可見之Word視窗
+    })
+
+    it('R-FIELD-01~03 模板與html(UTF-8, Big5, UTF-16)內之欄位: 標示須更新之欄位中只用文件自身內容者更新, 其餘保有原文字而欄位仍在, 不連線亦不帶入他檔; 相對路徑之圖片照常內嵌', async function() {
+        this.timeout(480000)
+        let fpOther = path.join(fdTmp, 'other.docx')
+        fs.writeFileSync(fpOther, buildDocx(para('<w:r><w:t>OTHERDOC</w:t></w:r>')))
+        let fp2 = fpOther.replace(/\\/g, '\\\\')
+        let url = `http://127.0.0.1:${server.address().port}/a.png`
+        let codes = [`INCLUDEPICTURE "${url}" \\d`, `INCLUDETEXT "${fp2}"`, `LINK Word.Document.12 "${fp2}" "" \\a \\t`, 'AUTHOR', '= 1 + 2']
+        let wants = (k) => codes.map((code, i) => ({ code, text: k === 'T' && i === 4 ? '3' : `${k}${i}` })) //規格: 可更新者是否更新由Word決定: 模板內標示須更新者更新, html內者匯入時保有原文字
+        let sp = (type) => `<span style="mso-element:field-${type}"></span>`
+        let ref = (c) => c.replace(/["\u0080-\uffff]/g, (v) => `&#${v.charCodeAt(0)};`) //路徑可能含中文, 以字元參照寫出而與編碼無關
+        let body = codes.map((c, i) => `<p>${sp('begin')} ${ref(c)} ${sp('separator')}H${i}${sp('end')}</p>`).join('')
+        let html = (cs, text) => `<html><head>${cs === '' ? '' : `<meta http-equiv=Content-Type content="text/html; charset=${cs}">`}</head><body><p>${text}</p>${body}<p><img src="img/a.png"></p></body></html>`
+        let [b0, b1] = html('big5', '@').split('@')
+        let tpl = buildDocx(codes.map((c, i) => para(field(c, `T${i}`))).join('').replace(/w:fldCharType="begin"/g, 'w:fldCharType="begin" w:dirty="true"'))
+        let cases = [
+            ['utf8', html('utf-8', '許功'), buildDocx()],
+            ['big5', Buffer.concat([Buffer.from(b0), Buffer.from([0xb3, 0x5c, 0xa5, 0x5c]), Buffer.from(b1)]), buildDocx()],
+            ['utf16', Buffer.from(`\uFEFF${html('', '許功')}`, 'utf16le'), tpl],
+        ]
+        for (let [name, h, u8Temp] of cases) {
+            let u8 = await conv(name, h, u8Temp)
+            let files = unzipSync(u8)
+            let xml = strFromU8(files['word/document.xml'])
+            assert.strict.deepEqual(listFields(xml), [...(u8Temp === tpl ? wants('T') : []), ...wants('H')], name)
+            assert.strict.deepEqual([xml.includes('許功'), xml.includes('OTHERDOC'), /fldLock=|\bW[0-9A-Za-z]{12}\b/.test(xml)], [true, false, false], name)
+            assert.strict.equal(Object.keys(files).filter((k) => k.startsWith('word/media/')).length, 1, name)
+        }
+        assert.strict.deepEqual(hits, [])
+    })
+
+    it('R-AUTHOR-01, 02 最後修改者為空字串, 作者為模板自帶者; 模板開啟追蹤修訂者, 轉檔所記之修訂之作者為空字串, 其產物仍可由Word開啟', async function() {
+        this.timeout(360000)
+        let html = '<html><head><meta charset="utf-8"></head><body><p>甲</p><p><b>乙</b></p></body></html>'
+        let revs = (u8) => Object.entries(unzipSync(u8)).filter(([k]) => k.endsWith('.xml')).flatMap(([, v]) => [...strFromU8(v).matchAll(/:author="([^"]*)"/g)].map((m) => m[1]))
+
+        let u8 = await conv('none', html, buildDocx())
+        assert.strict.deepEqual([authorsOf(u8), revs(u8)], [['', ''], []])
+
+        let tpl = buildDocx('', { 'docProps/core.xml': setAuthors('某單位', '某人'), 'word/settings.xml': (x) => x.replace('</w:settings>', '<w:trackRevisions/></w:settings>') })
+        let u8Track = await conv('track', html, tpl)
+        assert.strict.deepEqual(authorsOf(u8Track), ['某單位', ''])
+        assert.strict.deepEqual([...new Set(revs(u8Track))], ['']) //有修訂而皆無作者
+
+        //以產物為模板再轉一次
+        let u8Again = await conv('again', html, u8Track)
+        assert.strict.deepEqual([authorsOf(u8Again), [...new Set(revs(u8Again))]], [['某單位', ''], ['']])
+        assert.strict.equal(revs(u8Again).length > revs(u8Track).length, true)
+    })
+
+})
+
 
 describe('WHtml2docx save retry(轉檔器之另存重試, 以假Word物件驗證, 不啟動Word)', function() {
 

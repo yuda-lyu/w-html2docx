@@ -139,7 +139,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
     //okRun, 以合法輸出路徑呼叫並回傳轉檔器收到之JSON(須成功且只啟動一次)
     async function okRun(opt) {
         fk.reset()
-        let c = await call(fpHtml, fpNew(), opt)
+        let c = await withEnv({ W_FAKE_DOCX: fpBuiltin }, () => call(fpHtml, fpNew(), opt)) //產出為docx, 否則另有作者未清除之警告
         assert.ok(c.rejected === false && c.r === 'ok', 'should resolve ok')
         let runs = fk.runs()
         assert.ok(runs.length === 1, 'the converter should be started once')
@@ -1291,7 +1291,7 @@ describe('WHtml2docx entry checks (fake converter)', function() {
                 }
                 let c = null
                 try {
-                    c = await withEnv({ W_FAKE_MODE: mode }, () => call(fpHtml, path.join(fd, 'x.docx'), typeof opt === 'function' ? opt(funLog) : opt))
+                    c = await withEnv({ W_FAKE_MODE: mode, W_FAKE_DOCX: fpBuiltin }, () => call(fpHtml, path.join(fd, 'x.docx'), typeof opt === 'function' ? opt(funLog) : opt))
                 }
                 finally {
                     fs.unlinkSync = orgUnlink
